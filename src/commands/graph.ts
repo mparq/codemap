@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { extractCallEdges } from "../parse/calls-ts.js";
 import { extractSymbols } from "../parse/outline-ts.js";
 import type { SyntaxNode } from "../parse/parser.js";
 import { getParser } from "../parse/parser.js";
@@ -10,6 +11,8 @@ import { isDirectory, listFiles, relativePath } from "../util/fs.js";
 import { symbolId } from "../util/hash.js";
 import { emit, type Format } from "../util/output.js";
 import { resolveModuleSpecifier } from "../util/resolve.js";
+
+const SUPPORTED_KINDS = new Set(["import", "call"]);
 
 export async function graph(args: string[]): Promise<void> {
 	const { values, positionals } = parseArgs({
@@ -23,12 +26,14 @@ export async function graph(args: string[]): Promise<void> {
 
 	const target = positionals[0];
 	if (!target) {
-		throw new Error("Usage: codemap graph <root> --kind=import [--format=json|jsonl]");
+		throw new Error("Usage: codemap graph <root> --kind=import|call [--format=json|jsonl]");
 	}
 
-	const kind = values.kind as string;
-	if (kind !== "import") {
-		throw new Error(`Unsupported graph kind: ${kind}. Only 'import' is currently supported.`);
+	const kinds = (values.kind as string).split(",");
+	for (const k of kinds) {
+		if (!SUPPORTED_KINDS.has(k)) {
+			throw new Error(`Unsupported graph kind: ${k}. Supported: ${[...SUPPORTED_KINDS].join(", ")}`);
+		}
 	}
 
 	const root = resolve(target);
@@ -43,9 +48,11 @@ export async function graph(args: string[]): Promise<void> {
 	// Build file index: absolute path → relative path
 	const fileSet = new Set(files);
 
-	// Build module-level nodes (one per file)
+	// Build module-level nodes (one per file) and parse all symbols
 	const moduleNodes: Map<string, OutlineSymbol> = new Map();
 	const allSymbols: OutlineSymbol[] = [];
+	const symbolsByFile: Map<string, OutlineSymbol[]> = new Map();
+	const parsedTrees: Map<string, SyntaxNode> = new Map();
 
 	for (const file of files) {
 		const lang = detectLanguage(file);
@@ -67,37 +74,76 @@ export async function graph(args: string[]): Promise<void> {
 			const source = readFileSync(file, "utf-8");
 			const parser = getParser(lang);
 			const tree = parser.parse(source);
-			allSymbols.push(...extractSymbols(tree, source, rel));
+			const fileSyms = extractSymbols(tree, source, rel);
+			allSymbols.push(...fileSyms);
+			symbolsByFile.set(rel, fileSyms);
+			parsedTrees.set(file, tree.rootNode);
 		} catch {
 			// skip unparseable files
 		}
 	}
 
-	// Extract import edges
 	const edges: GraphEdge[] = [];
 
-	for (const file of files) {
-		const lang = detectLanguage(file);
-		if (!lang) continue;
+	// Extract import edges (needed for both --kind=import and for resolving calls across files)
+	const importEdges: GraphEdge[] = [];
+	// Per-file import map: local name → { file, imported }
+	const importMaps: Map<string, Map<string, { file: string; imported: string }>> = new Map();
 
-		const rel = relativePath(cwd, file);
-		const srcNode = moduleNodes.get(file);
-		if (!srcNode) continue;
+	if (kinds.includes("import") || kinds.includes("call")) {
+		for (const file of files) {
+			const lang = detectLanguage(file);
+			if (!lang) continue;
 
-		try {
-			const source = readFileSync(file, "utf-8");
-			const parser = getParser(lang);
-			const tree = parser.parse(source);
+			const rel = relativePath(cwd, file);
+			const srcNode = moduleNodes.get(file);
+			if (!srcNode) continue;
 
-			for (let i = 0; i < tree.rootNode.childCount; i++) {
-				const child = tree.rootNode.child(i)!;
-				if (child.type !== "import_statement") continue;
+			const fileImportMap = new Map<string, { file: string; imported: string }>();
+			importMaps.set(rel, fileImportMap);
 
-				const edge = extractImportEdge(child, file, rel, srcNode.id, root, cwd, fileSet, moduleNodes);
-				if (edge) edges.push(edge);
+			try {
+				const source = readFileSync(file, "utf-8");
+				const parser = getParser(lang);
+				const tree = parser.parse(source);
+
+				for (let i = 0; i < tree.rootNode.childCount; i++) {
+					const child = tree.rootNode.child(i)!;
+					if (child.type !== "import_statement") continue;
+
+					const edge = extractImportEdge(child, file, rel, srcNode.id, root, cwd, fileSet, moduleNodes);
+					if (edge) {
+						importEdges.push(edge);
+						// Build per-file import map for call resolution
+						for (const spec of edge.specifiers) {
+							fileImportMap.set(spec.local, { file: edge.dst_file, imported: spec.imported });
+						}
+					}
+				}
+			} catch {
+				// skip
 			}
-		} catch {
-			// skip
+		}
+	}
+
+	if (kinds.includes("import")) {
+		edges.push(...importEdges);
+	}
+
+	// Extract call edges
+	if (kinds.includes("call")) {
+		for (const file of files) {
+			const lang = detectLanguage(file);
+			if (!lang) continue;
+
+			const rel = relativePath(cwd, file);
+			const rootNode = parsedTrees.get(file);
+			const fileSyms = symbolsByFile.get(rel);
+			if (!rootNode || !fileSyms) continue;
+
+			const fileImportMap = importMaps.get(rel) ?? new Map();
+			const callEdges = extractCallEdges(rootNode, fileSyms, rel, fileImportMap, symbolsByFile);
+			edges.push(...callEdges);
 		}
 	}
 

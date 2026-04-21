@@ -4,6 +4,7 @@ M.config = {
 	bin = "codemap",
 	width = 40,
 	graph_width = 60,
+	compass_width = 40,
 }
 
 function M.setup(opts)
@@ -31,6 +32,15 @@ function M.setup(opts)
 		require("codemap.graph").close()
 	end, { desc = "Close codemap graph" })
 
+	-- Compass commands
+	vim.api.nvim_create_user_command("CodemapCompass", function()
+		require("codemap.compass").toggle()
+	end, { desc = "Toggle codemap neighborhood compass" })
+
+	vim.api.nvim_create_user_command("CodemapCompassClose", function()
+		require("codemap.compass").close()
+	end, { desc = "Close codemap compass" })
+
 	-- Default keymaps
 	vim.keymap.set("n", "<leader>o", function()
 		require("codemap.outline").toggle()
@@ -39,6 +49,10 @@ function M.setup(opts)
 	vim.keymap.set("n", "<leader>O", function()
 		require("codemap.graph").toggle()
 	end, { desc = "Toggle codemap graph" })
+
+	vim.keymap.set("n", "<leader>c", function()
+		require("codemap.compass").toggle()
+	end, { desc = "Toggle codemap compass" })
 end
 
 return M
