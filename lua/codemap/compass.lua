@@ -21,6 +21,9 @@ local callees = {} ---@type table[] -- symbols center calls
 local flat_list = {} ---@type {sym: table, kind: "caller"|"callee"|"header"|"center", text: string}[]
 local focus_idx = 1
 
+-- Navigation stack: each entry is {sym_id, focus_idx}
+local nav_stack = {} ---@type {sym_id: string, focus_idx: number}[]
+
 -- Kind icons
 local KIND_ICONS = {
 	["function"] = "󰊕",
@@ -112,24 +115,52 @@ local function find_project_root(file)
 	return git_root:gsub("/$", "")
 end
 
+-- In-flight async build handle
+local warming_handle = nil ---@type vim.SystemObj|nil
+local warming_root = nil ---@type string|nil
+
+--- Resolve the graph directory and root for a file
+---@param file string
+---@return string|nil root, string|nil graph_dir
+local function resolve_graph_target(file)
+	local root = find_project_root(file)
+	if not root then return nil, nil end
+
+	local graph_dir = "."
+	if vim.fn.isdirectory(root .. "/src") == 1 then
+		graph_dir = "src"
+	end
+	return root, graph_dir
+end
+
 --- Build or retrieve the call graph for the project
 ---@param file string -- current file, used to find project root
 ---@return table|nil -- {nodes, edges}
 local function get_graph(file)
-	local root = find_project_root(file)
-	if not root then return nil end
+	local root, graph_dir = resolve_graph_target(file)
+	if not root or not graph_dir then return nil end
 
 	-- Check cache
 	if graph_cache and graph_root == root then
 		return graph_cache
 	end
 
-	-- Build graph scoped to the src/ directory if it exists
-	local graph_dir = "."
-	if vim.fn.isdirectory(root .. "/src") == 1 then
-		graph_dir = "src"
+	-- If an async warm is in-flight for this root, wait for it
+	if warming_handle and warming_root == root then
+		local result = warming_handle:wait()
+		warming_handle = nil
+		warming_root = nil
+		if result.code == 0 then
+			local ok, parsed = pcall(vim.json.decode, result.stdout)
+			if ok then
+				graph_cache = parsed
+				graph_root = root
+				return graph_cache
+			end
+		end
 	end
 
+	-- Synchronous fallback
 	local cfg = get_config()
 	local result = vim.system({ cfg.bin, "graph", graph_dir, "--kind=call" }, { text = true, cwd = root }):wait()
 	if result.code ~= 0 then
@@ -175,6 +206,10 @@ end
 ---@param graph_data table
 ---@param sym_id string
 ---@return table[], table[] -- callers, callees
+--- Each neighbor entry: {sym = OutlineSymbol, site = {file, range}}
+--- For callees, site is in the center's file (the call expression).
+--- For callers, site is in the caller's file.
+---@return table[], table[] -- callers, callees (each with .sym and .site)
 local function get_neighbors(graph_data, sym_id)
 	local caller_list = {}
 	local callee_list = {}
@@ -184,7 +219,7 @@ local function get_neighbors(graph_data, sym_id)
 		node_index[node.id] = node
 	end
 
-	-- Deduplicate edges (same caller→callee pair)
+	-- Deduplicate edges (same caller→callee pair), keep first site
 	local seen_callers = {}
 	local seen_callees = {}
 
@@ -194,26 +229,28 @@ local function get_neighbors(graph_data, sym_id)
 				seen_callers[edge.src_id] = true
 				local src = node_index[edge.src_id]
 				if src then
-					table.insert(caller_list, src)
+					table.insert(caller_list, { sym = src, site = edge.site })
 				end
 			end
 			if edge.src_id == sym_id and not seen_callees[edge.dst_id] then
 				seen_callees[edge.dst_id] = true
 				local dst = node_index[edge.dst_id]
 				if dst then
-					table.insert(callee_list, dst)
+					table.insert(callee_list, { sym = dst, site = edge.site })
 				end
 			end
 		end
 	end
 
-	-- Sort by file then name
-	local function sort_by_name(a, b)
-		if a.file ~= b.file then return a.file < b.file end
-		return a.name < b.name
-	end
-	table.sort(caller_list, sort_by_name)
-	table.sort(callee_list, sort_by_name)
+	-- Sort callees by call site line (order they appear in the function body)
+	table.sort(callee_list, function(a, b)
+		return a.site.range.start.line < b.site.range.start.line
+	end)
+	-- Sort callers by file then name
+	table.sort(caller_list, function(a, b)
+		if a.sym.file ~= b.sym.file then return a.sym.file < b.sym.file end
+		return a.sym.name < b.sym.name
+	end)
 
 	return caller_list, callee_list
 end
@@ -231,7 +268,7 @@ local function build_flat_list()
 	if #callers > 0 then
 		table.insert(flat_list, { sym = center_sym, kind = "header", text = "↑ callers" })
 		for _, c in ipairs(callers) do
-			table.insert(flat_list, { sym = c, kind = "caller", text = "" })
+			table.insert(flat_list, { sym = c.sym, site = c.site, kind = "caller", text = "" })
 		end
 	end
 
@@ -239,7 +276,7 @@ local function build_flat_list()
 	if #callees > 0 then
 		table.insert(flat_list, { sym = center_sym, kind = "header", text = "↓ callees" })
 		for _, c in ipairs(callees) do
-			table.insert(flat_list, { sym = c, kind = "callee", text = "" })
+			table.insert(flat_list, { sym = c.sym, site = c.site, kind = "callee", text = "" })
 		end
 	end
 end
@@ -380,23 +417,71 @@ local function render()
 	updating = false
 end
 
+--- Scroll the source window to a file + position without changing focus
+---@param file string -- relative path
+---@param line number -- 0-indexed
+---@param col number -- 0-indexed
+local function scroll_source_to(file, line, col)
+	local abs
+	if graph_root then
+		abs = graph_root .. "/" .. file
+	else
+		abs = vim.fn.fnamemodify(file, ":p")
+	end
+	if vim.fn.filereadable(abs) ~= 1 then return end
+
+	local wins = vim.api.nvim_list_wins()
+	for _, w in ipairs(wins) do
+		if w ~= compass_win then
+			local wbuf = vim.api.nvim_win_get_buf(w)
+			if vim.bo[wbuf].buftype == "" then
+				previewing = true
+				vim.api.nvim_win_call(w, function()
+					local ok, err = pcall(function()
+						vim.cmd("edit " .. vim.fn.fnameescape(abs))
+						vim.api.nvim_win_set_cursor(0, { line + 1, col })
+						vim.cmd("normal! zz")
+					end)
+					if not ok then
+						vim.notify("codemap: " .. tostring(err), vim.log.levels.DEBUG)
+					end
+				end)
+				source_buf = vim.api.nvim_win_get_buf(w)
+				source_file = abs
+				previewing = false
+				return
+			end
+		end
+	end
+end
+
 --- Move focus
 local function set_focus(idx)
-	-- Skip header items
-	while idx >= 1 and idx <= #flat_list and (flat_list[idx].kind == "header" or flat_list[idx].kind == "center") do
-		if idx > focus_idx then
-			idx = idx + 1
-		elseif idx < focus_idx then
-			idx = idx - 1
-		else
+	if #flat_list == 0 then return end
+
+	-- Skip header/center items
+	local direction = idx > focus_idx and 1 or -1
+	local attempts = 0
+	while idx >= 1 and idx <= #flat_list and attempts < #flat_list do
+		if flat_list[idx].kind ~= "header" and flat_list[idx].kind ~= "center" then
 			break
 		end
+		idx = idx + direction
+		attempts = attempts + 1
 	end
 	if idx < 1 then idx = 1 end
 	if idx > #flat_list then idx = #flat_list end
 	if idx == focus_idx then return end
+	-- Don't land on a non-navigable item
+	if flat_list[idx].kind == "header" or flat_list[idx].kind == "center" then return end
 	focus_idx = idx
 	render()
+
+	-- Scroll source to call site
+	local item = flat_list[focus_idx]
+	if item and item.site and (item.kind == "callee" or item.kind == "caller") then
+		scroll_source_to(item.site.file, item.site.range.start.line, item.site.range.start.column)
+	end
 end
 
 --- Jump to the focused caller/callee in source
@@ -449,6 +534,11 @@ local function recenter()
 	local graph_data = graph_cache
 	if not graph_data then return end
 
+	-- Push current state onto nav stack
+	if center_sym then
+		table.insert(nav_stack, { sym_id = center_sym.id, focus_idx = focus_idx })
+	end
+
 	center_sym = sym
 	callers, callees = get_neighbors(graph_data, sym.id)
 	build_flat_list()
@@ -462,6 +552,48 @@ local function recenter()
 		end
 	end
 	render()
+
+	-- Jump source to the new center's definition
+	scroll_source_to(sym.file, sym.range.start.line, sym.range.start.column)
+end
+
+--- Pop the navigation stack — go back to previous center
+local function nav_back()
+	if #nav_stack == 0 then
+		-- Nothing to go back to — re-sync with source cursor
+		if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
+			update_for_cursor(source_buf)
+		end
+		return
+	end
+
+	local graph_data = graph_cache
+	if not graph_data then return end
+
+	local prev = table.remove(nav_stack)
+
+	-- Find the symbol by ID
+	local sym = nil
+	for _, node in ipairs(graph_data.nodes) do
+		if node.id == prev.sym_id then
+			sym = node
+			break
+		end
+	end
+	if not sym then return end
+
+	center_sym = sym
+	callers, callees = get_neighbors(graph_data, sym.id)
+	build_flat_list()
+
+	-- Restore focus index, clamped to valid range
+	focus_idx = prev.focus_idx
+	if focus_idx > #flat_list then focus_idx = #flat_list end
+	if focus_idx < 1 then focus_idx = 1 end
+	render()
+
+	-- Jump source back to the restored center's definition
+	scroll_source_to(sym.file, sym.range.start.line, sym.range.start.column)
 end
 
 --- Update compass for current cursor position
@@ -515,6 +647,9 @@ local function update_for_cursor(buf)
 	-- Only update if symbol changed
 	if center_sym and center_sym.id == sym.id then return end
 
+	-- Cursor-driven navigation resets the drill stack
+	nav_stack = {}
+
 	center_sym = sym
 	callers, callees = get_neighbors(graph_data, sym.id)
 	build_flat_list()
@@ -543,29 +678,30 @@ local function setup_keymaps()
 	vim.keymap.set("n", "<C-d>", function() set_focus(focus_idx + 8) end, opts)
 	vim.keymap.set("n", "<C-u>", function() set_focus(focus_idx - 8) end, opts)
 
-	-- Enter / Tab: jump to symbol in source
-	vim.keymap.set("n", "<CR>", jump_to_symbol, opts)
-	vim.keymap.set("n", "<Tab>", jump_to_symbol, opts)
-	vim.keymap.set("n", "o", jump_to_symbol, opts)
+	-- Enter/Tab: recenter compass on focused symbol (drill in without leaving)
+	vim.keymap.set("n", "<CR>", recenter, opts)
+	vim.keymap.set("n", "<Tab>", recenter, opts)
 
-	-- r: recenter compass on focused symbol (drill into its callers/callees)
-	vim.keymap.set("n", "r", recenter, opts)
-
-	-- Backspace: go back (re-sync with source cursor)
-	vim.keymap.set("n", "<BS>", function()
-		if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
-			update_for_cursor(source_buf)
-		end
-	end, opts)
+	-- Backspace: pop navigation stack (go back)
+	vim.keymap.set("n", "<BS>", nav_back, opts)
 
 	-- q: close
 	vim.keymap.set("n", "q", M.close, opts)
 
 	-- p: preview (scroll source but stay in compass)
+	-- On a caller/callee: preview that symbol. On center: preview the center symbol.
 	vim.keymap.set("n", "p", function()
 		local item = flat_list[focus_idx]
-		if not item or (item.kind ~= "caller" and item.kind ~= "callee") then return end
-		local sym = item.sym
+		if not item then return end
+		local sym
+		if item.kind == "caller" or item.kind == "callee" then
+			sym = item.sym
+		elseif item.kind == "center" then
+			sym = center_sym
+		else
+			return
+		end
+		if not sym then return end
 		local abs
 		if graph_root then
 			abs = graph_root .. "/" .. sym.file
@@ -722,8 +858,7 @@ function M.open()
 		return
 	end
 
-	-- Build graph (may take a moment on first call)
-	vim.notify("codemap: building call graph…", vim.log.levels.INFO)
+	-- Build graph (instant if pre-warmed, blocking otherwise)
 	local graph_data = get_graph(source_file)
 	if not graph_data then
 		vim.notify("codemap compass: failed to build call graph", vim.log.levels.ERROR)
@@ -783,6 +918,53 @@ end
 function M.invalidate()
 	graph_cache = nil
 	graph_root = nil
+end
+
+--- Pre-warm the call graph cache asynchronously.
+--- Call this early (e.g., from setup()) so the graph is ready
+--- by the time the user opens the compass.
+---@param file? string -- file to derive project root from; defaults to current buffer
+function M.warm(file)
+	file = file or vim.api.nvim_buf_get_name(0)
+	if not file or file == "" then return end
+
+	local root, graph_dir = resolve_graph_target(file)
+	if not root or not graph_dir then return end
+
+	-- Already cached
+	if graph_cache and graph_root == root then return end
+
+	-- Already warming this root
+	if warming_handle and warming_root == root then return end
+
+	-- Cancel stale warm
+	if warming_handle then
+		warming_handle:kill("SIGTERM")
+		warming_handle = nil
+		warming_root = nil
+	end
+
+	local cfg = get_config()
+	warming_root = root
+	warming_handle = vim.system(
+		{ cfg.bin, "graph", graph_dir, "--kind=call" },
+		{ text = true, cwd = root },
+		function(result)
+			vim.schedule(function()
+				warming_handle = nil
+				if result.code ~= 0 then
+					warming_root = nil
+					return
+				end
+				local ok, parsed = pcall(vim.json.decode, result.stdout)
+				if ok then
+					graph_cache = parsed
+					graph_root = root
+				end
+				warming_root = nil
+			end)
+		end
+	)
 end
 
 return M

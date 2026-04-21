@@ -53,6 +53,22 @@ function M.setup(opts)
 	vim.keymap.set("n", "<leader>c", function()
 		require("codemap.compass").toggle()
 	end, { desc = "Toggle codemap compass" })
+
+	-- Pre-warm the call graph in the background so compass opens instantly
+	vim.defer_fn(function()
+		require("codemap.compass").warm()
+	end, 100)
+
+	-- Re-warm when switching to a file in a different project
+	vim.api.nvim_create_autocmd("BufEnter", {
+		callback = function(ev)
+			if vim.bo[ev.buf].buftype ~= "" then return end
+			local file = vim.api.nvim_buf_get_name(ev.buf)
+			if file and file ~= "" then
+				require("codemap.compass").warm(file)
+			end
+		end,
+	})
 end
 
 return M
