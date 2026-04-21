@@ -3,11 +3,13 @@ local M = {}
 M.config = {
 	bin = "codemap",
 	width = 40,
+	graph_width = 60,
 }
 
 function M.setup(opts)
 	M.config = vim.tbl_deep_extend("force", M.config, opts or {})
 
+	-- Outline commands
 	vim.api.nvim_create_user_command("Codemap", function(cmd)
 		require("codemap.outline").toggle(cmd.args ~= "" and cmd.args or nil)
 	end, { nargs = "?", desc = "Toggle codemap fisheye outline" })
@@ -20,10 +22,23 @@ function M.setup(opts)
 		require("codemap.outline").close()
 	end, { desc = "Close codemap outline" })
 
-	-- Default keymap
+	-- Graph commands
+	vim.api.nvim_create_user_command("CodemapGraph", function(cmd)
+		require("codemap.graph").toggle(cmd.args ~= "" and cmd.args or nil)
+	end, { nargs = "?", complete = "dir", desc = "Toggle codemap import graph" })
+
+	vim.api.nvim_create_user_command("CodemapGraphClose", function()
+		require("codemap.graph").close()
+	end, { desc = "Close codemap graph" })
+
+	-- Default keymaps
 	vim.keymap.set("n", "<leader>o", function()
 		require("codemap.outline").toggle()
 	end, { desc = "Toggle codemap outline" })
+
+	vim.keymap.set("n", "<leader>O", function()
+		require("codemap.graph").toggle()
+	end, { desc = "Toggle codemap graph" })
 end
 
 return M

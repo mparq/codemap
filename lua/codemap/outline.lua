@@ -119,6 +119,28 @@ local function one_line(sig)
 	return sig:gsub("\n", " "):gsub("%s+", " ")
 end
 
+--- Truncate a string to fit within a display width, unicode-safe
+---@param str string
+---@param max_width number
+---@return string
+local function truncate(str, max_width)
+	if vim.api.nvim_strwidth(str) <= max_width then
+		return str
+	end
+	local chars = vim.fn.split(str, "\\zs")
+	local result = {}
+	local w = 0
+	for _, c in ipairs(chars) do
+		local cw = vim.api.nvim_strwidth(c)
+		if w + cw + 1 > max_width then
+			break
+		end
+		table.insert(result, c)
+		w = w + cw
+	end
+	return table.concat(result) .. "…"
+end
+
 --- Short filename for header
 ---@param path string
 ---@return string
@@ -151,9 +173,7 @@ local function render()
 	if pad > 0 then
 		header = header .. string.rep(" ", pad) .. count
 	end
-	if #header > width - 1 then
-		header = header:sub(1, width - 2) .. "…"
-	end
+	header = truncate(header, width - 1)
 	table.insert(lines, header)
 	table.insert(lines, string.rep("─", width))
 	table.insert(highlights, { line = 0, col_start = 0, col_end = -1, hl = "Title" })
@@ -190,10 +210,8 @@ local function render()
 			line = marker .. indent .. "     " .. sym.name
 		end
 
-		-- Truncate
-		if #line > width - 1 then
-			line = line:sub(1, width - 2) .. "…"
-		end
+		-- Truncate (unicode-safe)
+		line = truncate(line, width - 1)
 
 		table.insert(lines, line)
 
