@@ -349,10 +349,8 @@ local function setup_keymaps()
 		end
 	end, opts)
 
-	-- Tab: toggle focus between outline and source
-	vim.keymap.set("n", "<Tab>", function()
-		vim.cmd("wincmd p")
-	end, opts)
+	-- Tab: jump to symbol in source (same as Enter)
+	vim.keymap.set("n", "<Tab>", jump_to_symbol, opts)
 
 	-- /: search symbols
 	vim.keymap.set("n", "/", function()

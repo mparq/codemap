@@ -441,10 +441,8 @@ local function setup_keymaps()
 	-- g: jump to the file node for an import/importer
 	vim.keymap.set("n", "g", jump_to_node, opts)
 
-	-- Tab: toggle to source
-	vim.keymap.set("n", "<Tab>", function()
-		vim.cmd("wincmd p")
-	end, opts)
+	-- Tab: open file in source (same as o)
+	vim.keymap.set("n", "<Tab>", open_file, opts)
 
 	-- /: search files
 	vim.keymap.set("n", "/", function()
