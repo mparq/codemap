@@ -1,16 +1,14 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { extractCallEdges } from "../parse/calls-ts.js";
-import { extractSymbols } from "../parse/outline-ts.js";
+import { pluginForFile } from "../lang/index.js";
+import type { LanguagePlugin } from "../lang/plugin.js";
 import type { SyntaxNode } from "../parse/parser.js";
 import { getParser } from "../parse/parser.js";
-import { detectLanguage } from "../types/lang.js";
-import type { Graph, GraphEdge, ImportSpecifier, OutlineSymbol, Range } from "../types/schema.js";
+import type { Graph, GraphEdge, OutlineSymbol } from "../types/schema.js";
 import { isDirectory, listFiles, relativePath } from "../util/fs.js";
 import { symbolId } from "../util/hash.js";
 import { emit, type Format } from "../util/output.js";
-import { resolveModuleSpecifier } from "../util/resolve.js";
 
 const SUPPORTED_KINDS = new Set(["import", "call"]);
 
@@ -53,10 +51,13 @@ export async function graph(args: string[]): Promise<void> {
 	const allSymbols: OutlineSymbol[] = [];
 	const symbolsByFile: Map<string, OutlineSymbol[]> = new Map();
 	const parsedTrees: Map<string, SyntaxNode> = new Map();
+	const pluginsByFile: Map<string, LanguagePlugin> = new Map();
 
 	for (const file of files) {
-		const lang = detectLanguage(file);
-		if (!lang) continue;
+		const plugin = pluginForFile(file);
+		if (!plugin) continue;
+
+		pluginsByFile.set(file, plugin);
 
 		const rel = relativePath(cwd, file);
 		const modId = symbolId(rel, rel, "module");
@@ -72,9 +73,9 @@ export async function graph(args: string[]): Promise<void> {
 
 		try {
 			const source = readFileSync(file, "utf-8");
-			const parser = getParser(lang);
+			const parser = getParser(plugin);
 			const tree = parser.parse(source);
-			const fileSyms = extractSymbols(tree, source, rel);
+			const fileSyms = plugin.extractSymbols(tree, source, rel);
 			allSymbols.push(...fileSyms);
 			symbolsByFile.set(rel, fileSyms);
 			parsedTrees.set(file, tree.rootNode);
@@ -85,44 +86,45 @@ export async function graph(args: string[]): Promise<void> {
 
 	const edges: GraphEdge[] = [];
 
+	// Build module node index for plugins (abs path → { id, relFile })
+	const moduleNodeIndex = new Map<string, { id: string; relFile: string }>();
+	for (const [absPath, mod] of moduleNodes) {
+		moduleNodeIndex.set(absPath, { id: mod.id, relFile: mod.file });
+	}
+
 	// Extract import edges (needed for both --kind=import and for resolving calls across files)
 	const importEdges: GraphEdge[] = [];
-	// Per-file import map: local name → { file, imported }
 	const importMaps: Map<string, Map<string, { file: string; imported: string }>> = new Map();
 
 	if (kinds.includes("import") || kinds.includes("call")) {
 		for (const file of files) {
-			const lang = detectLanguage(file);
-			if (!lang) continue;
+			const plugin = pluginsByFile.get(file);
+			if (!plugin) continue;
 
 			const rel = relativePath(cwd, file);
 			const srcNode = moduleNodes.get(file);
 			if (!srcNode) continue;
 
-			const fileImportMap = new Map<string, { file: string; imported: string }>();
-			importMaps.set(rel, fileImportMap);
+			const rootNode = parsedTrees.get(file);
+			if (!rootNode) continue;
 
-			try {
-				const source = readFileSync(file, "utf-8");
-				const parser = getParser(lang);
-				const tree = parser.parse(source);
+			// Build the resolveFile callback: wraps plugin resolution + file-set check
+			const resolveFile = (specifier: string, fromFile: string): string | null => {
+				const abs = plugin.resolveModuleSpecifier(specifier, fromFile, root);
+				return abs && fileSet.has(abs) ? abs : null;
+			};
 
-				for (let i = 0; i < tree.rootNode.childCount; i++) {
-					const child = tree.rootNode.child(i)!;
-					if (child.type !== "import_statement") continue;
+			const { edges: fileImportEdges, importMap } = plugin.extractImports(
+				rootNode,
+				file,
+				rel,
+				srcNode.id,
+				resolveFile,
+				moduleNodeIndex,
+			);
 
-					const edge = extractImportEdge(child, file, rel, srcNode.id, root, cwd, fileSet, moduleNodes);
-					if (edge) {
-						importEdges.push(edge);
-						// Build per-file import map for call resolution
-						for (const spec of edge.specifiers) {
-							fileImportMap.set(spec.local, { file: edge.dst_file, imported: spec.imported });
-						}
-					}
-				}
-			} catch {
-				// skip
-			}
+			importEdges.push(...fileImportEdges);
+			importMaps.set(rel, importMap);
 		}
 	}
 
@@ -133,8 +135,8 @@ export async function graph(args: string[]): Promise<void> {
 	// Extract call edges
 	if (kinds.includes("call")) {
 		for (const file of files) {
-			const lang = detectLanguage(file);
-			if (!lang) continue;
+			const plugin = pluginsByFile.get(file);
+			if (!plugin) continue;
 
 			const rel = relativePath(cwd, file);
 			const rootNode = parsedTrees.get(file);
@@ -142,7 +144,7 @@ export async function graph(args: string[]): Promise<void> {
 			if (!rootNode || !fileSyms) continue;
 
 			const fileImportMap = importMaps.get(rel) ?? new Map();
-			const callEdges = extractCallEdges(rootNode, fileSyms, rel, fileImportMap, symbolsByFile);
+			const callEdges = plugin.extractCallEdges(rootNode, fileSyms, rel, fileImportMap, symbolsByFile);
 			edges.push(...callEdges);
 		}
 	}
@@ -150,80 +152,4 @@ export async function graph(args: string[]): Promise<void> {
 	const nodes = [...moduleNodes.values(), ...allSymbols];
 	const result: Graph = { nodes, edges };
 	emit(result, format);
-}
-
-function extractImportEdge(
-	node: SyntaxNode,
-	absFile: string,
-	relFile: string,
-	srcId: string,
-	rootDir: string,
-	cwd: string,
-	fileSet: Set<string>,
-	moduleNodes: Map<string, OutlineSymbol>,
-): GraphEdge | null {
-	// Find the module specifier (the string literal)
-	const sourceNode = node.namedChildren.find((c) => c.type === "string" || c.type === "string_fragment");
-	if (!sourceNode) return null;
-
-	// Strip quotes from the string
-	const raw = sourceNode.text;
-	const specifier = raw.replace(/^['"]|['"]$/g, "");
-
-	// Resolve to absolute path
-	const resolved = resolveModuleSpecifier(specifier, absFile, rootDir);
-	if (!resolved || !fileSet.has(resolved)) return null;
-
-	const dstRel = relativePath(cwd, resolved);
-	const dstNode = moduleNodes.get(resolved);
-	if (!dstNode) return null;
-
-	// Extract specifiers
-	const specifiers = extractSpecifiers(node);
-
-	const range: Range = {
-		start: { line: node.startPosition.row, column: node.startPosition.column },
-		end: { line: node.endPosition.row, column: node.endPosition.column },
-	};
-
-	return {
-		src_id: srcId,
-		dst_id: dstNode.id,
-		kind: "import",
-		src_file: relFile,
-		dst_file: dstRel,
-		specifiers,
-		site: { file: relFile, range },
-	};
-}
-
-function extractSpecifiers(importNode: SyntaxNode): ImportSpecifier[] {
-	const specifiers: ImportSpecifier[] = [];
-	const clause = importNode.namedChildren.find((c) => c.type === "import_clause");
-	if (!clause) return specifiers;
-
-	for (let i = 0; i < clause.namedChildCount; i++) {
-		const child = clause.namedChild(i)!;
-
-		if (child.type === "identifier") {
-			// Default import: import Foo from "..."
-			specifiers.push({ local: child.text, imported: "default" });
-		} else if (child.type === "namespace_import") {
-			// Namespace import: import * as X from "..."
-			const name = child.namedChildren.find((c) => c.type === "identifier");
-			if (name) specifiers.push({ local: name.text, imported: "*" });
-		} else if (child.type === "named_imports") {
-			// Named imports: import { A, B as C } from "..."
-			for (let j = 0; j < child.namedChildCount; j++) {
-				const spec = child.namedChild(j)!;
-				if (spec.type === "import_specifier") {
-					const name = spec.childForFieldName("name")?.text ?? spec.text;
-					const alias = spec.childForFieldName("alias")?.text;
-					specifiers.push({ local: alias ?? name, imported: name });
-				}
-			}
-		}
-	}
-
-	return specifiers;
 }

@@ -1,13 +1,15 @@
-import type { OutlineSymbol, Range, SymbolKind } from "../types/schema.js";
-import { symbolId } from "../util/hash.js";
-import type { SyntaxNode, Tree } from "./parser.js";
+import type { OutlineSymbol, Range, SymbolKind } from "../../types/schema.js";
+import { symbolId } from "../../util/hash.js";
+import type Parser from "tree-sitter";
+
+type SyntaxNode = Parser.SyntaxNode;
 
 interface Parent {
 	fqn: string;
 	id: string;
 }
 
-export function extractSymbols(tree: Tree, _source: string, filePath: string): OutlineSymbol[] {
+export function extractSymbols(tree: Parser.Tree, _source: string, filePath: string): OutlineSymbol[] {
 	const symbols: OutlineSymbol[] = [];
 	walkChildren(tree.rootNode, filePath, null, symbols);
 	return symbols;

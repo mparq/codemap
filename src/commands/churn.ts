@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { extractSymbols } from "../parse/outline-ts.js";
+import { pluginForFile } from "../lang/index.js";
 import { getParser } from "../parse/parser.js";
-import { detectLanguage } from "../types/lang.js";
 import type { SymbolChurn } from "../types/schema.js";
 import { isDirectory, listFiles, relativePath } from "../util/fs.js";
 import { blame } from "../util/git.js";
@@ -37,16 +36,16 @@ export async function churn(args: string[]): Promise<void> {
 	const results: SymbolChurn[] = [];
 
 	for (const file of files) {
-		const lang = detectLanguage(file);
-		if (!lang) continue;
+		const plugin = pluginForFile(file);
+		if (!plugin) continue;
 
 		const rel = relativePath(cwd, file);
 
 		try {
 			const source = readFileSync(file, "utf-8");
-			const parser = getParser(lang);
+			const parser = getParser(plugin);
 			const tree = parser.parse(source);
-			const symbols = extractSymbols(tree, source, rel);
+			const symbols = plugin.extractSymbols(tree, source, rel);
 
 			if (symbols.length === 0) continue;
 

@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { extractSymbols } from "../parse/outline-ts.js";
+import { pluginForFile } from "../lang/index.js";
 import { getParser } from "../parse/parser.js";
-import { detectLanguage } from "../types/lang.js";
 import type { OutlineSymbol } from "../types/schema.js";
 import { isDirectory, listFiles, relativePath } from "../util/fs.js";
 import { emit, type Format } from "../util/output.js";
@@ -36,15 +35,15 @@ export async function outline(args: string[]): Promise<void> {
 
 	const symbols: OutlineSymbol[] = [];
 	for (const file of files) {
-		const lang = detectLanguage(file);
-		if (!lang) continue;
+		const plugin = pluginForFile(file);
+		if (!plugin) continue;
 
 		try {
 			const source = readFileSync(file, "utf-8");
-			const parser = getParser(lang);
+			const parser = getParser(plugin);
 			const tree = parser.parse(source);
 			const rel = relativePath(cwd, file);
-			symbols.push(...extractSymbols(tree, source, rel));
+			symbols.push(...plugin.extractSymbols(tree, source, rel));
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			process.stderr.write(`Warning: failed to parse ${file}: ${msg}\n`);

@@ -1,18 +1,19 @@
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
-import { extractSymbols } from "../src/parse/outline-ts.js";
+import { pluginForFile } from "../src/lang/index.js";
 import { getParser } from "../src/parse/parser.js";
 import type { OutlineSymbol } from "../src/types/schema.js";
 
 const FIXTURE = join(import.meta.dirname, "fixtures/sample.ts");
 
 function parseFixture(): OutlineSymbol[] {
+	const plugin = pluginForFile(FIXTURE)!;
 	const source = readFileSync(FIXTURE, "utf-8");
-	const parser = getParser("typescript");
+	const parser = getParser(plugin);
 	const tree = parser.parse(source);
 	const rel = relative(process.cwd(), FIXTURE);
-	return extractSymbols(tree, source, rel);
+	return plugin.extractSymbols(tree, source, rel);
 }
 
 function byName(symbols: OutlineSymbol[], name: string): OutlineSymbol | undefined {
@@ -107,10 +108,7 @@ describe("outline extraction", () => {
 	});
 
 	it("skips destructured variables", () => {
-		// a and b from destructuring should not produce symbols or produce fewer
-		// The destructured const itself shouldn't create named symbols
 		const destructuredA = symbols.filter((s) => s.name === "a" && !s.parent_id);
-		// It's OK if they appear (from the object literal) but they shouldn't be top-level
 		expect(destructuredA.length).toBe(0);
 	});
 
@@ -133,7 +131,6 @@ describe("outline extraction", () => {
 	});
 
 	it("generates stable IDs", () => {
-		// Re-parse and check IDs are the same
 		const symbols2 = parseFixture();
 		const greet1 = byName(symbols, "greet");
 		const greet2 = byName(symbols2, "greet");

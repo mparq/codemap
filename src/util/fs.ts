@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { supportedExtensions } from "../types/lang.js";
+import { supportedExtensions } from "../lang/index.js";
 
 export function listFiles(root: string): string[] {
 	if (isGitRepo(root)) {

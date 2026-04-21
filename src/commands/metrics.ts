@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { extractSymbols } from "../parse/outline-ts.js";
+import { pluginForFile } from "../lang/index.js";
+import type { MetricsConfig } from "../lang/plugin.js";
 import type { SyntaxNode } from "../parse/parser.js";
 import { getParser } from "../parse/parser.js";
-import { detectLanguage } from "../types/lang.js";
 import type { SymbolMetrics } from "../types/schema.js";
 import { isDirectory, listFiles, relativePath } from "../util/fs.js";
 import { emit, type Format } from "../util/output.js";
@@ -37,16 +37,17 @@ export async function metrics(args: string[]): Promise<void> {
 	const results: SymbolMetrics[] = [];
 
 	for (const file of files) {
-		const lang = detectLanguage(file);
-		if (!lang) continue;
+		const plugin = pluginForFile(file);
+		if (!plugin) continue;
 
 		try {
 			const source = readFileSync(file, "utf-8");
-			const parser = getParser(lang);
+			const parser = getParser(plugin);
 			const tree = parser.parse(source);
 			const rel = relativePath(cwd, file);
-			const symbols = extractSymbols(tree, source, rel);
+			const symbols = plugin.extractSymbols(tree, source, rel);
 			const lines = source.split("\n");
+			const config = plugin.metricsConfig;
 
 			for (const sym of symbols) {
 				// Find the AST node for this symbol's range
@@ -54,7 +55,7 @@ export async function metrics(args: string[]): Promise<void> {
 				const endLine = sym.range.end.line;
 
 				// Count lines
-				const { sloc, blank, comment } = countLines(lines, startLine, endLine, tree.rootNode);
+				const { sloc, blank, comment } = countLines(lines, startLine, endLine, tree.rootNode, config);
 				const loc = endLine - startLine + 1;
 
 				// Get AST subtree for complexity analysis
@@ -63,8 +64,8 @@ export async function metrics(args: string[]): Promise<void> {
 					{ row: endLine, column: sym.range.end.column },
 				);
 
-				const cyclomatic = node ? computeCyclomaticComplexity(node) : 1;
-				const maxDepth = node ? computeMaxNestingDepth(node) : 0;
+				const cyclomatic = node ? computeCyclomaticComplexity(node, config) : 1;
+				const maxDepth = node ? computeMaxNestingDepth(node, config) : 0;
 
 				results.push({
 					id: sym.id,
@@ -95,6 +96,7 @@ function countLines(
 	startLine: number,
 	endLine: number,
 	root: SyntaxNode,
+	config: MetricsConfig,
 ): { sloc: number; blank: number; comment: number } {
 	let blank = 0;
 	let comment = 0;
@@ -102,7 +104,7 @@ function countLines(
 
 	// Build a set of lines that are entirely within comment nodes
 	const commentLines = new Set<number>();
-	collectCommentLines(root, startLine, endLine, commentLines);
+	collectCommentLines(root, startLine, endLine, commentLines, config);
 
 	for (let i = startLine; i <= endLine && i < lines.length; i++) {
 		const line = lines[i];
@@ -118,8 +120,14 @@ function countLines(
 	return { sloc, blank, comment };
 }
 
-function collectCommentLines(node: SyntaxNode, startLine: number, endLine: number, out: Set<number>): void {
-	if (node.type === "comment") {
+function collectCommentLines(
+	node: SyntaxNode,
+	startLine: number,
+	endLine: number,
+	out: Set<number>,
+	config: MetricsConfig,
+): void {
+	if (node.type === config.commentType) {
 		for (let line = node.startPosition.row; line <= node.endPosition.row; line++) {
 			if (line >= startLine && line <= endLine) {
 				out.add(line);
@@ -130,43 +138,31 @@ function collectCommentLines(node: SyntaxNode, startLine: number, endLine: numbe
 	for (let i = 0; i < node.childCount; i++) {
 		const child = node.child(i)!;
 		if (child.endPosition.row < startLine || child.startPosition.row > endLine) continue;
-		collectCommentLines(child, startLine, endLine, out);
+		collectCommentLines(child, startLine, endLine, out, config);
 	}
 }
 
-const BRANCHING_TYPES = new Set([
-	"if_statement",
-	"for_statement",
-	"for_in_statement",
-	"while_statement",
-	"do_statement",
-	"catch_clause",
-	"ternary_expression",
-]);
-
-const CASE_TYPES = new Set(["switch_case"]);
-
-function computeCyclomaticComplexity(node: SyntaxNode): number {
+function computeCyclomaticComplexity(node: SyntaxNode, config: MetricsConfig): number {
 	let complexity = 1; // Base complexity
 
 	function walk(n: SyntaxNode): void {
-		if (BRANCHING_TYPES.has(n.type)) {
+		if (config.branchingTypes.has(n.type)) {
 			complexity++;
 		}
-		if (CASE_TYPES.has(n.type)) {
+		if (config.caseTypes.has(n.type)) {
 			// Count non-default cases
 			const isDefault = n.namedChildren.length === 0 || n.text.trimStart().startsWith("default");
 			if (!isDefault) complexity++;
 		}
-		if (n.type === "binary_expression") {
+		if (n.type === config.binaryExpressionType) {
 			const op = n.child(1)?.text;
-			if (op === "&&" || op === "||" || op === "??") {
+			if (op && config.logicalOperators.has(op)) {
 				complexity++;
 			}
 		}
 
 		// Don't recurse into nested functions — they get their own metrics
-		if (isNestedFunction(n, node)) return;
+		if (isNestedFunction(n, node, config)) return;
 
 		for (let i = 0; i < n.childCount; i++) {
 			walk(n.child(i)!);
@@ -177,16 +173,16 @@ function computeCyclomaticComplexity(node: SyntaxNode): number {
 	return complexity;
 }
 
-function computeMaxNestingDepth(node: SyntaxNode): number {
+function computeMaxNestingDepth(node: SyntaxNode, config: MetricsConfig): number {
 	let maxDepth = 0;
 
 	function walk(n: SyntaxNode, depth: number): void {
-		const isBlock = NESTING_TYPES.has(n.type);
+		const isBlock = config.nestingTypes.has(n.type);
 		const newDepth = isBlock ? depth + 1 : depth;
 		if (newDepth > maxDepth) maxDepth = newDepth;
 
 		// Don't recurse into nested functions
-		if (isNestedFunction(n, node)) return;
+		if (isNestedFunction(n, node, config)) return;
 
 		for (let i = 0; i < n.childCount; i++) {
 			walk(n.child(i)!, newDepth);
@@ -197,23 +193,7 @@ function computeMaxNestingDepth(node: SyntaxNode): number {
 	return maxDepth;
 }
 
-const NESTING_TYPES = new Set([
-	"if_statement",
-	"for_statement",
-	"for_in_statement",
-	"while_statement",
-	"do_statement",
-	"switch_statement",
-	"try_statement",
-]);
-
-function isNestedFunction(n: SyntaxNode, root: SyntaxNode): boolean {
+function isNestedFunction(n: SyntaxNode, root: SyntaxNode, config: MetricsConfig): boolean {
 	if (n === root) return false;
-	return (
-		n.type === "function_declaration" ||
-		n.type === "arrow_function" ||
-		n.type === "function_expression" ||
-		n.type === "method_definition" ||
-		n.type === "generator_function_declaration"
-	);
+	return config.fnTypes.has(n.type);
 }

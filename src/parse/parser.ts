@@ -1,18 +1,15 @@
 import Parser from "tree-sitter";
-import TypeScriptLang from "tree-sitter-typescript";
-import type { Language } from "../types/lang.js";
+import type { LanguagePlugin } from "../lang/plugin.js";
 
-const { typescript: TypeScript, tsx: TSX } = TypeScriptLang;
+const cache = new Map<string, Parser>();
 
-const cache = new Map<Language, Parser>();
-
-export function getParser(lang: Language): Parser {
-	const cached = cache.get(lang);
+export function getParser(plugin: LanguagePlugin): Parser {
+	const cached = cache.get(plugin.id);
 	if (cached) return cached;
 
 	const parser = new Parser();
-	parser.setLanguage(lang === "tsx" ? (TSX as any) : (TypeScript as any));
-	cache.set(lang, parser);
+	parser.setLanguage(plugin.grammar as any);
+	cache.set(plugin.id, parser);
 	return parser;
 }
 

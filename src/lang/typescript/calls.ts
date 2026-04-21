@@ -1,5 +1,7 @@
-import type { GraphEdge, OutlineSymbol, Range } from "../types/schema.js";
-import type { SyntaxNode } from "./parser.js";
+import type { GraphEdge, OutlineSymbol, Range } from "../../types/schema.js";
+import type Parser from "tree-sitter";
+
+type SyntaxNode = Parser.SyntaxNode;
 
 /**
  * Extract call-graph edges from a parsed file.
@@ -229,15 +231,11 @@ function scanForClasses(node: SyntaxNode, result: Map<string, Map<string, string
 	if (node.type === "class_declaration" || node.type === "abstract_class_declaration") {
 		const body = node.childForFieldName("body");
 		if (body) {
-			// We need the class symbol ID — compute it the same way outline does
 			const nameNode = node.childForFieldName("name");
 			if (nameNode) {
-				// We'll key by class name since we don't have the symbol ID during AST scan.
-				// The caller maps className → classId later.
 				const propTypes = new Map<string, string>();
 				scanClassBodyForTypes(body, propTypes);
 				if (propTypes.size > 0) {
-					// Store by class name temporarily — resolve to ID later
 					result.set(nameNode.text, propTypes);
 				}
 			}
@@ -522,7 +520,6 @@ function resolveMemberExpression(
 	}
 
 	// Chained member expression: this.foo.bar() or obj.foo.bar()
-	// Resolve the intermediate type, then find the method on that type
 	if (obj.type === "member_expression") {
 		const resolvedType = resolveExpressionType(obj, caller, fileSymbols, classesByName, classPropertyTypes, typeMap);
 		if (resolvedType) {
@@ -578,7 +575,7 @@ function resolveExpressionType(
 	classPropertyTypes: Map<string, Map<string, string>>,
 	typeMap: Map<string, string>,
 ): string | null {
-	if (node.type === "this") return null; // `this` alone doesn't resolve to a named type here
+	if (node.type === "this") return null;
 
 	if (node.type === "identifier") {
 		return typeMap.get(node.text) ?? null;
