@@ -107,6 +107,22 @@ function walkForCalls(
 		}
 	}
 
+	// JSX element usage: <Component /> and <Component>...</Component>
+	// Treat as a call from the enclosing function to the component
+	if (node.type === "jsx_self_closing_element" || node.type === "jsx_opening_element") {
+		if (newEnclosing) {
+			const jsxEdge = resolveJsxElement(
+				node,
+				newEnclosing,
+				localByName,
+				importMap,
+				allSymbolsByFile,
+				filePath,
+			);
+			if (jsxEdge) edges.push(jsxEdge);
+		}
+	}
+
 	for (let i = 0; i < node.childCount; i++) {
 		walkForCalls(
 			node.child(i)!,
@@ -377,6 +393,81 @@ function resolveCall(
 		specifiers: [],
 		site: { file: filePath, range },
 	};
+}
+
+/** Resolve a JSX element like <Component /> to a call edge */
+function resolveJsxElement(
+	node: SyntaxNode,
+	caller: OutlineSymbol,
+	localByName: Map<string, OutlineSymbol[]>,
+	importMap: Map<string, { file: string; imported: string }>,
+	allSymbolsByFile: Map<string, OutlineSymbol[]>,
+	filePath: string,
+): GraphEdge | null {
+	const nameNode = node.childForFieldName("name");
+	if (!nameNode) return null;
+
+	let callee: OutlineSymbol | null = null;
+
+	if (nameNode.type === "identifier") {
+		// Skip native HTML elements (lowercase)
+		const name = nameNode.text;
+		if (name[0] !== name[0].toUpperCase()) return null;
+		callee = resolveJsxIdentifier(name, caller, localByName, importMap, allSymbolsByFile);
+	} else if (nameNode.type === "member_expression") {
+		// <UI.Button /> — namespace import usage
+		const obj = nameNode.childForFieldName("object");
+		const prop = nameNode.childForFieldName("property");
+		if (obj?.type === "identifier" && prop) {
+			const imp = importMap.get(obj.text);
+			if (imp && imp.imported === "*") {
+				callee = resolveImportedSymbol(imp.file, prop.text, allSymbolsByFile);
+			}
+		}
+	}
+
+	if (!callee || callee.id === caller.id) return null;
+
+	const range: Range = {
+		start: { line: node.startPosition.row, column: node.startPosition.column },
+		end: { line: node.endPosition.row, column: node.endPosition.column },
+	};
+
+	return {
+		src_id: caller.id,
+		dst_id: callee.id,
+		kind: "call",
+		src_file: caller.file,
+		dst_file: callee.file,
+		specifiers: [],
+		site: { file: filePath, range },
+	};
+}
+
+/** Resolve a JSX component name to a symbol (functions and classes, not just functions/methods) */
+function resolveJsxIdentifier(
+	name: string,
+	caller: OutlineSymbol,
+	localByName: Map<string, OutlineSymbol[]>,
+	importMap: Map<string, { file: string; imported: string }>,
+	allSymbolsByFile: Map<string, OutlineSymbol[]>,
+): OutlineSymbol | null {
+	// 1. Check local symbols — components can be functions, classes, or variables (arrow fn components)
+	const locals = localByName.get(name);
+	if (locals) {
+		const match = locals.find(
+			(s) => (s.kind === "function" || s.kind === "class" || s.kind === "variable") && s.id !== caller.id,
+		);
+		if (match) return match;
+	}
+
+	// 2. Check imports
+	const imp = importMap.get(name);
+	if (imp) {
+		return resolveImportedSymbol(imp.file, imp.imported, allSymbolsByFile);
+	}
+
+	return null;
 }
 
 /** Resolve a simple identifier call: foo() */
