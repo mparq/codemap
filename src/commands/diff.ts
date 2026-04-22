@@ -220,11 +220,24 @@ const CHANGE_SIGIL: Record<string, string> = {
 
 function formatDiffText(result: SymbolDiff): string {
 	const ref2Label = result.ref2 ?? "working tree";
-	const lines: string[] = [`diff ${result.ref1}..${ref2Label}  ${result.changes.length} symbols changed`, ""];
+
+	// Count children per parent so we can collapse them
+	const childCount = new Map<string, number>();
+	const childIds = new Set<string>();
+	for (const c of result.changes) {
+		const parentId = (c.after ?? c.before)?.parent_id;
+		if (parentId) {
+			childCount.set(parentId, (childCount.get(parentId) ?? 0) + 1);
+			childIds.add(c.id);
+		}
+	}
+
+	const topLevel = result.changes.filter((c) => !childIds.has(c.id));
+	const lines: string[] = [`diff ${result.ref1}..${ref2Label}  ${topLevel.length} symbols changed`, ""];
 
 	// Group by file
-	const byFile = new Map<string, typeof result.changes>();
-	for (const c of result.changes) {
+	const byFile = new Map<string, SymbolChange[]>();
+	for (const c of topLevel) {
 		if (!byFile.has(c.file)) byFile.set(c.file, []);
 		byFile.get(c.file)!.push(c);
 	}
@@ -237,7 +250,9 @@ function formatDiffText(result: SymbolDiff): string {
 			const sig = c.after?.signature ?? c.before?.signature;
 			const sigStr = sig ? `  ${sig}` : "";
 			const nameStr = c.change === "renamed" && c.before ? `${c.before.name} → ${c.name}` : c.name;
-			lines.push(`  ${sigil} ${nameStr} (${kind})${sigStr}`);
+			const children = childCount.get(c.id);
+			const childStr = children ? `  (${children} members)` : "";
+			lines.push(`  ${sigil} ${nameStr} (${kind})${sigStr}${childStr}`);
 		}
 		lines.push("");
 	}

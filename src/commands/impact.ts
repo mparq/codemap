@@ -108,7 +108,13 @@ function analyzeImpact(diff: SymbolDiff, graph: Graph): SymbolImpact[] {
 
 	const changedIds = new Set(diff.changes.map((c) => c.id));
 
-	return diff.changes.map((change) => {
+	// Filter out child symbols (properties/members) — they roll up into their parent
+	const topLevel = diff.changes.filter((c) => {
+		const parentId = (c.after ?? c.before)?.parent_id;
+		return !parentId;
+	});
+
+	return topLevel.map((change) => {
 		const callers = (callerIndex.get(change.id) ?? []).map((c) => ({
 			...c,
 			updated: changedIds.has(c.id),

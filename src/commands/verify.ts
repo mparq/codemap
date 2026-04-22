@@ -46,7 +46,10 @@ export async function verify(args: string[]): Promise<void> {
 	const changedIds = new Set(diffResult.changes.map((c) => c.id));
 	const issues: VerifyIssue[] = [];
 
-	for (const change of diffResult.changes) {
+	// Filter out child symbols — properties/members roll up into their parent
+	const topLevel = diffResult.changes.filter((c) => !(c.after ?? c.before)?.parent_id);
+
+	for (const change of topLevel) {
 		const callers = callerIndex.get(change.id) ?? [];
 
 		// Check: signature changed or renamed but callers not updated
