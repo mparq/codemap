@@ -102,7 +102,28 @@ export async function neighbors(args: string[]): Promise<void> {
 		depth,
 	};
 
-	emit(result, format);
+	emit(result, format, formatNeighborsText);
+}
+
+function formatNeighborsText(n: Neighborhood): string {
+	const lines: string[] = [`neighborhood of ${n.center}  depth=${n.depth}  ${n.nodes.length} nodes, ${n.edges.length} edges`, ""];
+	const nodeMap = new Map(n.nodes.map((nd) => [nd.id, nd]));
+
+	for (const nd of n.nodes) {
+		const marker = nd.id === n.center ? "* " : "  ";
+		lines.push(`${marker}${nd.kind.padEnd(10)} ${nd.name}  ${nd.file}:${nd.range.start.line}`);
+	}
+
+	if (n.edges.length > 0) {
+		lines.push("", "edges:");
+		for (const e of n.edges) {
+			const src = nodeMap.get(e.src_id);
+			const dst = nodeMap.get(e.dst_id);
+			if (src && dst) lines.push(`  ${src.name} -> ${dst.name}  (${e.kind})`);
+		}
+	}
+
+	return lines.join("\n").trimEnd();
 }
 
 async function buildGraphInMemory(root: string, kind: string): Promise<Graph> {

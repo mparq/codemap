@@ -1,0 +1,235 @@
+import { readFileSync } from "node:fs";
+import { resolve, relative, extname } from "node:path";
+import { parseArgs } from "node:util";
+import { pluginForFile } from "../lang/index.js";
+import { getParser } from "../parse/parser.js";
+import type { OutlineSymbol, SymbolChange, SymbolDiff } from "../types/schema.js";
+import { gitShow, gitDiffFiles, gitDiffHunks, gitRoot } from "../util/git.js";
+import { emit, type Format } from "../util/output.js";
+
+export async function diff(args: string[]): Promise<void> {
+	// Split on -- before parseArgs so we can distinguish refs from paths
+	const dashIdx = args.indexOf("--");
+	const mainArgs = dashIdx >= 0 ? args.slice(0, dashIdx) : args;
+	const pathArgs = dashIdx >= 0 ? args.slice(dashIdx + 1) : [];
+
+	const { values, positionals } = parseArgs({
+		args: mainArgs,
+		options: {
+			format: { type: "string", default: "json" },
+		},
+		allowPositionals: true,
+	});
+
+	const parsed = parseRefSpec(positionals, pathArgs);
+	const ref1 = parsed.ref1;
+	const ref2 = parsed.ref2;
+	const pathArg = parsed.pathArg;
+	const scopePath = pathArg ? resolve(pathArg) : undefined;
+	const format = (values.format as Format) ?? "json";
+
+	const cwd = scopePath ? gitRoot(scopePath) : process.cwd();
+	const relScope = scopePath ? relative(cwd, scopePath) : undefined;
+
+	const changedFiles = gitDiffFiles(ref1, ref2, cwd, relScope);
+	const changes: SymbolChange[] = [];
+
+	for (const file of changedFiles) {
+		const ext = extname(file);
+		// Create a dummy absolute path to check plugin support
+		const absPath = resolve(cwd, file);
+		const plugin = pluginForFile(absPath);
+		if (!plugin) continue;
+
+		const beforeSrc = gitShow(ref1, file, cwd);
+		let afterSrc: string | null;
+		if (ref2 === null) {
+			try {
+				afterSrc = readFileSync(resolve(cwd, file), "utf-8");
+			} catch {
+				afterSrc = null;
+			}
+		} else {
+			afterSrc = gitShow(ref2, file, cwd);
+		}
+		const parser = getParser(plugin);
+
+		const beforeSymbols: OutlineSymbol[] = [];
+		const afterSymbols: OutlineSymbol[] = [];
+
+		if (beforeSrc !== null) {
+			const tree = parser.parse(beforeSrc);
+			beforeSymbols.push(...plugin.extractSymbols(tree, beforeSrc, file));
+		}
+
+		if (afterSrc !== null) {
+			const tree = parser.parse(afterSrc);
+			afterSymbols.push(...plugin.extractSymbols(tree, afterSrc, file));
+		}
+
+		const beforeMap = new Map(beforeSymbols.map((s) => [s.id, s]));
+		const afterMap = new Map(afterSymbols.map((s) => [s.id, s]));
+		const hunks = gitDiffHunks(ref1, ref2, file, cwd);
+
+		// Removed symbols
+		for (const sym of beforeSymbols) {
+			if (!afterMap.has(sym.id)) {
+				changes.push({
+					id: sym.id,
+					name: sym.name,
+					file,
+					change: "removed",
+					before: sym,
+					hunks: hunksOverlapping(hunks, sym.range.start.line, sym.range.end.line, "old"),
+				});
+			}
+		}
+
+		// Added symbols
+		for (const sym of afterSymbols) {
+			if (!beforeMap.has(sym.id)) {
+				changes.push({
+					id: sym.id,
+					name: sym.name,
+					file,
+					change: "added",
+					after: sym,
+					hunks: hunksOverlapping(hunks, sym.range.start.line, sym.range.end.line, "new"),
+				});
+			}
+		}
+
+		// Changed symbols (present in both)
+		for (const after of afterSymbols) {
+			const before = beforeMap.get(after.id);
+			if (!before) continue;
+
+			const sigChanged = before.signature !== after.signature;
+			const bodyChanged =
+				!sigChanged &&
+				(before.range.end.line - before.range.start.line !==
+					after.range.end.line - after.range.start.line ||
+					bodyContent(beforeSrc!, before) !== bodyContent(afterSrc!, after));
+
+			if (sigChanged) {
+				changes.push({
+					id: after.id,
+					name: after.name,
+					file,
+					change: "signature_changed",
+					before,
+					after,
+					hunks: hunksOverlapping(hunks, after.range.start.line, after.range.end.line, "new"),
+				});
+			} else if (bodyChanged) {
+				changes.push({
+					id: after.id,
+					name: after.name,
+					file,
+					change: "body_changed",
+					before,
+					after,
+					hunks: hunksOverlapping(hunks, after.range.start.line, after.range.end.line, "new"),
+				});
+			}
+		}
+	}
+
+	const result: SymbolDiff = { ref1, ref2, changes };
+	emit(result, format, formatDiffText);
+}
+
+const CHANGE_SIGIL: Record<string, string> = {
+	added: "+",
+	removed: "-",
+	signature_changed: "~",
+	body_changed: "Δ",
+};
+
+function formatDiffText(result: SymbolDiff): string {
+	const ref2Label = result.ref2 ?? "working tree";
+	const lines: string[] = [`diff ${result.ref1}..${ref2Label}  ${result.changes.length} symbols changed`, ""];
+
+	// Group by file
+	const byFile = new Map<string, typeof result.changes>();
+	for (const c of result.changes) {
+		if (!byFile.has(c.file)) byFile.set(c.file, []);
+		byFile.get(c.file)!.push(c);
+	}
+
+	for (const [file, changes] of byFile) {
+		lines.push(file);
+		for (const c of changes) {
+			const sigil = CHANGE_SIGIL[c.change] ?? "?";
+			const kind = (c.after ?? c.before)?.kind ?? "";
+			const sig = c.after?.signature ?? c.before?.signature;
+			const sigStr = sig ? `  ${sig}` : "";
+			lines.push(`  ${sigil} ${c.name} (${kind})${sigStr}`);
+		}
+		lines.push("");
+	}
+
+	return lines.join("\n").trimEnd();
+}
+
+/**
+ * Parse git-style ref specs:
+ *   codemap diff                          → HEAD~1..HEAD
+ *   codemap diff HEAD~3                   → HEAD~3..HEAD
+ *   codemap diff HEAD~3..HEAD             → HEAD~3..HEAD
+ *   codemap diff HEAD~3 HEAD              → HEAD~3..HEAD
+ *   codemap diff HEAD~3..HEAD -- src/     → HEAD~3..HEAD, path=src/
+ *   codemap diff HEAD~3 HEAD -- src/      → HEAD~3..HEAD, path=src/
+ *
+ * pathArgs comes from splitting on -- before parseArgs.
+ * ref2=null means "working tree" (uncommitted changes).
+ */
+export function parseRefSpec(positionals: string[], pathArgs: string[] = []): { ref1: string; ref2: string | null; pathArg?: string } {
+	// No args: uncommitted changes vs HEAD
+	if (positionals.length === 0) {
+		return { ref1: "HEAD", ref2: null, pathArg: pathArgs[0] };
+	}
+
+	// Check if first arg contains ..
+	if (positionals[0].includes("..")) {
+		const [r1, r2] = positionals[0].split("..");
+		const pathArg = pathArgs[0] ?? positionals[1];
+		return { ref1: r1 || "HEAD", ref2: r2 || "HEAD", pathArg };
+	}
+
+	// Two separate refs
+	if (positionals.length >= 2) {
+		const pathArg = pathArgs[0] ?? positionals[2];
+		return { ref1: positionals[0], ref2: positionals[1], pathArg };
+	}
+
+	// Single ref — treat as ref..HEAD
+	return { ref1: positionals[0], ref2: "HEAD", pathArg: pathArgs[0] };
+}
+
+function bodyContent(source: string, sym: OutlineSymbol): string {
+	const lines = source.split("\n");
+	return lines.slice(sym.range.start.line, sym.range.end.line + 1).join("\n");
+}
+
+interface Hunk {
+	old_start: number;
+	old_lines: number;
+	new_start: number;
+	new_lines: number;
+	content: string;
+}
+
+function hunksOverlapping(
+	hunks: Hunk[],
+	startLine: number,
+	endLine: number,
+	side: "old" | "new",
+): Hunk[] {
+	return hunks.filter((h) => {
+		const hStart = side === "old" ? h.old_start : h.new_start;
+		const hLines = side === "old" ? h.old_lines : h.new_lines;
+		const hEnd = hStart + Math.max(hLines - 1, 0);
+		return hEnd >= startLine && hStart <= endLine;
+	});
+}

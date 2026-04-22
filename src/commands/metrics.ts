@@ -88,7 +88,16 @@ export async function metrics(args: string[]): Promise<void> {
 
 	// Sort by cyclomatic complexity descending
 	results.sort((a, b) => b.cyclomatic - a.cyclomatic);
-	emit(results, format);
+	emit(results, format, formatMetricsText);
+}
+
+function formatMetricsText(results: SymbolMetrics[]): string {
+	const lines: string[] = [`${results.length} symbols by complexity`, ""];
+	lines.push("  cc  depth  sloc  name");
+	for (const r of results) {
+		lines.push(`${String(r.cyclomatic).padStart(4)}  ${String(r.max_depth).padStart(5)}  ${String(r.sloc).padStart(4)}  ${r.name}  ${r.file}`);
+	}
+	return lines.join("\n").trimEnd();
 }
 
 function countLines(

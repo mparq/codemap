@@ -18,13 +18,6 @@ export function blame(filePath: string): BlameLine[] {
 	return parseBlamePorcelain(raw);
 }
 
-function gitRoot(filePath: string): string {
-	return execFileSync("git", ["rev-parse", "--show-toplevel"], {
-		cwd: dirname(filePath),
-		encoding: "utf-8",
-	}).trim();
-}
-
 function parseBlamePorcelain(raw: string): BlameLine[] {
 	const lines = raw.split("\n");
 	const results: BlameLine[] = [];
@@ -56,6 +49,85 @@ function parseBlamePorcelain(raw: string): BlameLine[] {
 		}
 	}
 	return results;
+}
+
+export function gitRoot(path: string): string {
+	return execFileSync("git", ["rev-parse", "--show-toplevel"], {
+		cwd: dirname(path),
+		encoding: "utf-8",
+	}).trim();
+}
+
+export function gitShow(ref: string, filePath: string, cwd: string): string | null {
+	try {
+		return execFileSync("git", ["show", `${ref}:${filePath}`], {
+			cwd,
+			encoding: "utf-8",
+			maxBuffer: 50 * 1024 * 1024,
+			stdio: ["pipe", "pipe", "ignore"],
+		});
+	} catch {
+		return null;
+	}
+}
+
+export function gitDiffFiles(ref1: string, ref2: string | null, cwd: string, path?: string): string[] {
+	const args = ["diff", "--name-only", ref1];
+	if (ref2) args.push(ref2);
+	if (path) args.push("--", path);
+	const out = execFileSync("git", args, { cwd, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024 });
+	return out.split("\n").filter((l) => l.length > 0);
+}
+
+export interface DiffHunk {
+	old_start: number;
+	old_lines: number;
+	new_start: number;
+	new_lines: number;
+	content: string;
+}
+
+export function gitDiffHunks(ref1: string, ref2: string | null, filePath: string, cwd: string): DiffHunk[] {
+	let raw: string;
+	try {
+		const args = ["diff", "-U0", ref1];
+		if (ref2) args.push(ref2);
+		args.push("--", filePath);
+		raw = execFileSync("git", args, {
+			cwd,
+			encoding: "utf-8",
+			maxBuffer: 50 * 1024 * 1024,
+		});
+	} catch {
+		return [];
+	}
+	return parseDiffHunks(raw);
+}
+
+function parseDiffHunks(raw: string): DiffHunk[] {
+	const hunks: DiffHunk[] = [];
+	const lines = raw.split("\n");
+	let current: DiffHunk | null = null;
+
+	for (const line of lines) {
+		const hunkMatch = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+		if (hunkMatch) {
+			if (current) hunks.push(current);
+			current = {
+				old_start: parseInt(hunkMatch[1], 10),
+				old_lines: parseInt(hunkMatch[2] ?? "1", 10),
+				new_start: parseInt(hunkMatch[3], 10),
+				new_lines: parseInt(hunkMatch[4] ?? "1", 10),
+				content: "",
+			};
+			continue;
+		}
+		if (current && (line.startsWith("+") || line.startsWith("-") || line.startsWith(" "))) {
+			current.content += line + "\n";
+		}
+	}
+	if (current) hunks.push(current);
+	return hunks;
 }
 
 export function logCommits(filePath: string, cwd: string, since?: string): string[] {

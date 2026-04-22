@@ -97,5 +97,14 @@ export async function churn(args: string[]): Promise<void> {
 
 	// Sort by commit count descending (most-churned first)
 	results.sort((a, b) => b.commits - a.commits);
-	emit(results, format);
+	emit(results, format, formatChurnText);
+}
+
+function formatChurnText(results: SymbolChurn[]): string {
+	const lines: string[] = [`${results.length} symbols by churn`, ""];
+	for (const r of results) {
+		const age = r.last_touched.slice(0, 10);
+		lines.push(`${String(r.commits).padStart(4)} commits  ${age}  ${r.name}  ${r.file}  [${r.authors.join(", ")}]`);
+	}
+	return lines.join("\n").trimEnd();
 }

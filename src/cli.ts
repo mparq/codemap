@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { churn } from "./commands/churn.js";
+import { diff } from "./commands/diff.js";
 import { graph } from "./commands/graph.js";
+import { impact } from "./commands/impact.js";
 import { metrics } from "./commands/metrics.js";
 import { neighbors } from "./commands/neighbors.js";
 import { outline } from "./commands/outline.js";
+import { verify } from "./commands/verify.js";
 import { emitError } from "./util/output.js";
 
 const COMMANDS: Record<string, (args: string[]) => Promise<void>> = {
@@ -12,6 +15,9 @@ const COMMANDS: Record<string, (args: string[]) => Promise<void>> = {
 	neighbors,
 	churn,
 	metrics,
+	diff,
+	impact,
+	verify,
 };
 
 async function main() {
@@ -34,8 +40,11 @@ async function main() {
 		process.exit(1);
 	}
 
+	// Rewrite --text shorthand to --format=text
+	const cmdArgs = args.slice(1).map((a) => (a === "--text" || a === "-t" ? "--format=text" : a));
+
 	try {
-		await handler(args.slice(1));
+		await handler(cmdArgs);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		emitError(message);
@@ -54,9 +63,13 @@ Commands:
   neighbors <id> --depth=N    Local subgraph around a symbol
   churn <path>                Per-symbol git history
   metrics <path>              Per-symbol static metrics
+  diff <ref1> <ref2> [path]   Symbol-level diff between refs
+  impact [diff.json]          Score changes from diff (stdin or file)
+  verify <ref1>..<ref2>       Headless pass/fail review checker
 
 Options:
-  --format=json|jsonl         Output format (default: json)
+  --format=json|jsonl|text    Output format (default: json)
+  --text, -t                  Shorthand for --format=text
   --help, -h                  Show help
   --version, -v               Show version`);
 }

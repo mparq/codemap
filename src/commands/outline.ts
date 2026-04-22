@@ -50,5 +50,27 @@ export async function outline(args: string[]): Promise<void> {
 		}
 	}
 
-	emit(symbols, format);
+	emit(symbols, format, formatOutlineText);
+}
+
+function formatOutlineText(symbols: OutlineSymbol[]): string {
+	const lines: string[] = [];
+	const byFile = new Map<string, OutlineSymbol[]>();
+	for (const s of symbols) {
+		if (!byFile.has(s.file)) byFile.set(s.file, []);
+		byFile.get(s.file)!.push(s);
+	}
+
+	for (const [file, syms] of byFile) {
+		lines.push(file);
+		for (const s of syms) {
+			const exported = s.exported ? "+" : " ";
+			const sig = s.signature ? `  ${s.signature}` : "";
+			const indent = s.parent_id ? "    " : "  ";
+			lines.push(`${indent}${exported}${s.kind.padEnd(10)} ${s.name}${sig}  :${s.range.start.line}`);
+		}
+		lines.push("");
+	}
+
+	return lines.join("\n").trimEnd();
 }
