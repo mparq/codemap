@@ -402,8 +402,9 @@ local function render()
 	updating = false
 end
 
--- Forward declaration (defined below set_focus)
+-- Forward declarations (defined below set_focus)
 local preview_symbol
+local find_symbol_line
 
 --- Move focus (skips file headers)
 local function set_focus(idx)
@@ -428,56 +429,11 @@ local function set_focus(idx)
 	preview_symbol()
 end
 
---- Jump source window to the focused symbol
-local function jump_to_symbol()
-	local imp = flat_list[focus_idx]
-	if not imp then return end
-
-	local file = imp.file
-	local abs = vim.fn.fnamemodify(file, ":p")
-	if vim.fn.filereadable(abs) ~= 1 then
-		vim.notify("codemap: file not found: " .. file, vim.log.levels.WARN)
-		return
-	end
-
-	-- Find a non-review window
-	local wins = vim.api.nvim_list_wins()
-	local target_win = nil
-	for _, w in ipairs(wins) do
-		if w ~= review_win then
-			local buf = vim.api.nvim_win_get_buf(w)
-			if vim.bo[buf].buftype == "" or vim.bo[buf].filetype == "codemap_compass" then
-				if vim.bo[buf].buftype == "" then
-					target_win = w
-					break
-				end
-			end
-		end
-	end
-	-- Fallback: any non-review window
-	if not target_win then
-		for _, w in ipairs(wins) do
-			if w ~= review_win then
-				target_win = w
-				break
-			end
-		end
-	end
-	if not target_win then return end
-
-	vim.api.nvim_set_current_win(target_win)
-	vim.cmd("edit " .. vim.fn.fnameescape(abs))
-	local line = find_symbol_line(imp, vim.api.nvim_win_get_buf(target_win))
-	vim.api.nvim_win_set_cursor(target_win, { line, 0 })
-	vim.cmd("normal! zz")
-end
-
---- Preview: scroll source to symbol but keep focus in review
 --- Find the line for a symbol: use range from impact data, fall back to text search
 ---@param imp table
 ---@param buf number
 ---@return number 1-indexed line
-local function find_symbol_line(imp, buf)
+find_symbol_line = function(imp, buf)
 	-- Prefer range from impact JSON
 	if imp.range and imp.range.start then
 		return imp.range.start.line + 1 -- 0-indexed to 1-indexed
@@ -506,30 +462,60 @@ local function find_symbol_line(imp, buf)
 	return 1
 end
 
-preview_symbol = function()
+--- Find a non-review source window
+---@return number|nil
+local function find_source_win()
+	for _, w in ipairs(vim.api.nvim_list_wins()) do
+		if w ~= review_win then
+			local buf = vim.api.nvim_win_get_buf(w)
+			if vim.bo[buf].buftype == "" then return w end
+		end
+	end
+	-- Fallback: any non-review window
+	for _, w in ipairs(vim.api.nvim_list_wins()) do
+		if w ~= review_win then return w end
+	end
+	return nil
+end
+
+--- Open file at symbol in a source window. If jump is true, move focus there.
+---@param jump boolean
+local function show_symbol(jump)
 	local imp = flat_list[focus_idx]
 	if not imp then return end
 
-	local file = imp.file
-	local abs = vim.fn.fnamemodify(file, ":p")
-	if vim.fn.filereadable(abs) ~= 1 then return end
+	local abs = vim.fn.fnamemodify(imp.file, ":p")
+	if vim.fn.filereadable(abs) ~= 1 then
+		if jump then vim.notify("codemap: file not found: " .. imp.file, vim.log.levels.WARN) end
+		return
+	end
 
-	local wins = vim.api.nvim_list_wins()
-	for _, w in ipairs(wins) do
-		if w ~= review_win then
-			local buf = vim.api.nvim_win_get_buf(w)
-			if vim.bo[buf].buftype == "" then
-				vim.api.nvim_win_call(w, function()
-					vim.cmd("edit " .. vim.fn.fnameescape(abs))
-					local target = find_symbol_line(imp, vim.api.nvim_get_current_buf())
-					vim.api.nvim_win_set_cursor(0, { target, 0 })
-					vim.cmd("normal! zz")
-				end)
-				return
-			end
+	local win = find_source_win()
+	if not win then return end
+
+	local function open_and_goto()
+		local ok, err = pcall(vim.cmd, "edit " .. vim.fn.fnameescape(abs))
+		if not ok then
+			vim.notify("codemap: " .. tostring(err), vim.log.levels.WARN)
+			return
 		end
+		local buf = vim.api.nvim_get_current_buf()
+		local line = find_symbol_line(imp, buf)
+		local line_count = vim.api.nvim_buf_line_count(buf)
+		line = math.max(1, math.min(line, line_count))
+		vim.api.nvim_win_set_cursor(0, { line, 0 })
+		vim.cmd("normal! zz")
+	end
+
+	if jump then
+		vim.api.nvim_set_current_win(win)
+		open_and_goto()
+	else
+		vim.api.nvim_win_call(win, open_and_goto)
 	end
 end
+
+preview_symbol = function() show_symbol(false) end
 
 --- Toggle mark on focused symbol
 ---@param mark_type "reviewed"|"flagged"
@@ -687,7 +673,7 @@ local function setup_keymaps()
 
 	-- Jump to symbol (move focus to source)
 	vim.keymap.set("n", "<CR>", function()
-		jump_to_symbol()
+		show_symbol(true)
 	end, opts)
 
 	-- Preview (scroll source, stay in review)
