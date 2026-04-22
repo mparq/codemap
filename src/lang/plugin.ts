@@ -48,8 +48,8 @@ export interface LanguagePlugin {
 	/** The tree-sitter grammar object (passed to parser.setLanguage()) */
 	readonly grammar: unknown;
 
-	/** Extract outline symbols from a parsed tree */
-	extractSymbols(tree: Parser.Tree, source: string, filePath: string): OutlineSymbol[];
+	/** Extract outline symbols from a parsed tree (lang = grammar for query-based extraction) */
+	extractSymbols(tree: Parser.Tree, source: string, filePath: string, lang?: unknown): OutlineSymbol[];
 
 	/**
 	 * Extract import edges and build the import map for a file.
@@ -73,6 +73,7 @@ export interface LanguagePlugin {
 		filePath: string,
 		importMap: ImportMap,
 		allSymbolsByFile: Map<string, OutlineSymbol[]>,
+		lang?: unknown,
 	): GraphEdge[];
 
 	/** Resolve a module specifier to an absolute file path */

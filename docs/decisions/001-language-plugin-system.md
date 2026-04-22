@@ -23,10 +23,20 @@ interface LanguagePlugin {
 
 Static registration for now (`src/lang/index.ts` imports and registers each plugin). Same `registerPlugin()` API can be called by a future dynamic loader.
 
+## Evolution: data-driven LanguageDefinition (April 2025)
+
+After migrating from manual AST walking to tree-sitter queries, the per-language plugin files became mostly query strings + small hooks with duplicated structure. We replaced the per-language directory pattern (6 files each) with:
+
+- **`LanguageDefinition`** — a config object with declarative query strings, metrics config, and small hook functions for language-specific behavior (export detection, docstrings, module resolution, import parsing).
+- **Generic engines** (`src/lang/engine/`) — outline, calls, and imports extraction driven by the definition. Handle the shared algorithmic structure: scope walking, type-map building, call resolution, symbol indexing.
+- **`makePluginFromDefinition(def)`** — adapter that produces a `LanguagePlugin` from a `LanguageDefinition`, preserving backward compatibility with all existing command code.
+
+Each language is now a single file in `src/lang/definitions/`. The `LanguagePlugin` interface remains the public contract consumed by commands.
+
 ## Consequences
 
-- Adding a new language is self-contained: create `src/lang/<lang>/`, implement the interface, register it. No changes to commands.
-- The `MetricsConfig` approach keeps the metrics algorithm language-agnostic — plugins declare which AST node types are branching, nesting, etc.
+- Adding a new language is one file: a `LanguageDefinition` export with queries + hooks. No changes to commands or engines.
+- The `MetricsConfig` approach keeps the metrics algorithm language-agnostic — definitions declare which AST node types are branching, nesting, etc.
 - The `ImportMap` type (`Map<string, { file, imported }>`) generalizes across TS named/default/namespace imports and Go package imports (all `imported: "*"`).
-- The `resolveFile` callback pattern keeps plugins unaware of the file set — the framework wraps `resolveModuleSpecifier` with membership checking.
-- Trade-off: plugins can't share call-resolution logic easily because the strategies differ per language (TS has `this`, arrow functions, JSX; Go has receivers, package-scoped visibility, chained field access).
+- The `resolveFile` callback pattern keeps definitions unaware of the file set — the framework wraps `resolveModuleSpecifier` with membership checking.
+- Call-resolution logic that was duplicated across languages is now shared in the calls engine. Language-specific behavior (TS `this`, Go receivers, JSX, package scope) is expressed via optional hooks.

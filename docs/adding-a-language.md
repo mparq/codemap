@@ -1,6 +1,8 @@
-# Adding a Language Plugin
+# Adding a Language
 
-This guide walks through adding support for a new language. The Go plugin (`src/lang/go/`) is a good reference.
+Adding a new language is one file: a `LanguageDefinition` config object with query strings, small hooks, and a metrics config.
+
+See `src/lang/definitions/go.ts` (~300 lines) and `typescript.ts` (~350 lines) as references.
 
 ## 1. Install the tree-sitter grammar
 
@@ -10,121 +12,150 @@ npm install tree-sitter-<lang>
 
 Check version compatibility with the existing `tree-sitter` dependency in `package.json`.
 
-## 2. Create the plugin directory
+## 2. Explore the AST
 
-```
-src/lang/<lang>/
-  plugin.ts           plugin glue — exports the LanguagePlugin object
-  outline.ts          symbol extraction
-  calls.ts            call graph edges
-  imports.ts          import edge extraction
-  resolve.ts          module specifier resolution
-  metrics-config.ts   MetricsConfig for the metrics engine
-```
+Use the dev script to discover node types and field names:
 
-## 3. Explore the AST
+```bash
+# Dump AST structure
+npx tsx scripts/ts-query.ts dump path/to/sample.<ext>
+npx tsx scripts/ts-query.ts dump path/to/sample.<ext> --depth=3
 
-Dump the tree-sitter AST for a sample file to understand node types:
-
-```javascript
-const Parser = require('tree-sitter');
-const Lang = require('tree-sitter-<lang>');
-const parser = new Parser();
-parser.setLanguage(Lang);
-const tree = parser.parse(source);
-// walk tree.rootNode recursively, log node.type and field names
+# Test a query pattern
+npx tsx scripts/ts-query.ts query path/to/sample.<ext> '(function_definition name: (identifier) @name) @decl'
 ```
 
 Key things to identify:
-- Function/method declaration node types
+- Function/method declaration node types and their `name` field types
 - Class/struct/interface node types and their body structure
 - Import statement node types and how specifiers are structured
 - Call expression node type and how the callee is represented
 - Comment node type (for docstring extraction)
 - Branching/nesting node types (for metrics)
 
-## 4. Implement outline extraction
+**Common gotcha**: class/type names often use `type_identifier`, not `identifier`. Always check with `dump`.
 
-Map language constructs to `SymbolKind`:
+## 3. Create the definition file
 
-| Kind | TypeScript | Go |
-|---|---|---|
-| `function` | `function_declaration`, arrow fn variable | `function_declaration` |
-| `method` | `method_definition`, arrow fn on class | `method_declaration` |
-| `class` | `class_declaration` | struct `type_spec` |
-| `interface` | `interface_declaration` | interface `type_spec` |
-| `type` | `type_alias_declaration` | non-struct/interface `type_spec` |
-| `property` | `property_definition`, `property_signature` | `field_declaration` |
-| `variable` | `variable_declarator` | `const_spec`, `var_spec` |
-| `enum` | `enum_declaration` | — |
-| `namespace` | `module`, `internal_module` | — |
+Create `src/lang/definitions/<lang>.ts` and export a `LanguageDefinition` object. The definition has these parts:
 
-Use `pushSymbol` and `toRange` from `../outline-helpers.js`.
+### Outline: declaration queries
 
-Export detection is language-specific:
-- **TypeScript**: wrapped in `export_statement`
-- **Go**: name starts with uppercase letter
-
-## 5. Implement import extraction
-
-Return `{ edges: GraphEdge[], importMap: ImportMap }`.
-
-The `ImportMap` maps local names to `{ file, imported }`:
-- **TS named import**: `import { Foo } from "./x"` → `"Foo" → { file: "x.ts", imported: "Foo" }`
-- **TS namespace**: `import * as X from "./x"` → `"X" → { file: "x.ts", imported: "*" }`
-- **Go package**: `import "pkg/foo"` → `"foo" → { file: "foo/main.go", imported: "*" }`
-
-The framework provides a `resolveFile` callback that wraps your `resolveModuleSpecifier` with file-set membership checking. Use it instead of checking the file set directly.
-
-## 6. Implement call resolution
-
-Walk function/method bodies for `call_expression` nodes. Resolution strategies:
-
-1. **Simple calls**: `foo()` → look up in file-local symbols, then imports
-2. **Member calls**: `obj.method()` → resolve `obj` type, find method on that type
-3. **Imported calls**: `pkg.Func()` → look up in import map, find symbol in target file
-
-Return `GraphEdge[]` with `kind: "call"`.
-
-## 7. Implement module resolution
-
-`resolveModuleSpecifier(specifier, fromFile, rootDir) → string | null`
-
-Return an absolute file path, or null for external/stdlib imports.
-
-## 8. Configure metrics
-
-Export a `MetricsConfig` declaring AST node types:
+Each entry in `outline.declarations` is a `DeclRule` with a tree-sitter query. Queries must capture `@name` (the symbol name node) and `@decl` (the declaration node):
 
 ```typescript
-export const metricsConfig: MetricsConfig = {
-  branchingTypes: new Set([...]),    // add to cyclomatic complexity
-  caseTypes: new Set([...]),         // switch/select cases
-  nestingTypes: new Set([...]),      // increase nesting depth
-  fnTypes: new Set([...]),           // function boundaries (stop recursion)
+declarations: [
+  { query: '(function_definition name: (identifier) @name) @decl', kind: "function" },
+  { query: '(class_definition name: (identifier) @name) @decl', kind: "class",
+    body: { fieldName: "body", members: [
+      { query: '(function_definition name: (identifier) @name) @decl', kind: "method" },
+    ]},
+  },
+],
+```
+
+The `body` field makes the engine recurse into the body node to extract child members (methods, properties, etc.).
+
+#### Optional DeclRule fields
+
+| Field | Purpose | Example |
+|---|---|---|
+| `outerCapture` | Capture name for the outer range node | Go uses `@outer` for `type_declaration` wrapping `type_spec` |
+| `isVarDecl` | Enable arrow-function-in-variable detection | TS `lexical_declaration` |
+| `refineKind(captures, lang)` | Override kind based on captures | Go: `type_spec` → struct/interface/alias; TS: accessor → property |
+| `resolveParent(captures, symbols)` | Parent symbol to another via captures | Go: method → receiver struct |
+| `classSig(node)` | Extract class heritage/extends signature | TS: `extends Foo implements Bar` |
+
+### Outline: hooks
+
+```typescript
+isExported(name, node)       // Is this symbol exported?
+isDirectChild(scope, decl)   // Is this decl a direct child of the current scope?
+docstring(node)              // Extract docstring from a declaration node
+extractSignature(node)       // Extract function signature (params + return type)
+```
+
+### Calls config
+
+```typescript
+calls: {
+  fnLikeTypes: new Set([...]),           // function-like node types
+  memberAccess: {                         // how member/method calls look in the AST
+    nodeType: "attribute",                // e.g., "member_expression" (TS) or "selector_expression" (Go)
+    objectField: "object",                // field name for the object
+    propertyField: "attribute",           // field name for the property/method name
+  },
+  typeMapQueries: {
+    paramQueries: ['...'],                // queries to extract typed parameters
+    bodyQueries: ['...'],                 // queries to extract typed variables in function bodies
+    receiverQuery: '...',                 // optional: query for method receiver types
+  },
+  containerPropertyQueries: {
+    containerQuery: '...',                // find class/struct declarations with bodies
+    fieldQueries: ['...'],                // find typed fields within those bodies
+  },
+}
+```
+
+#### Optional calls hooks
+
+| Hook | Purpose |
+|---|---|
+| `matchEnclosingSymbol(node, symbols)` | Override function-scope matching (e.g., TS arrow functions on class fields) |
+| `resolveSelfReference(obj, caller, symbols)` | Resolve `this`/`self` in member calls |
+| `extraCallResolvers` | Additional call-like patterns (e.g., JSX components) |
+| `buildExtraScope(filePath, allSymbolsByFile)` | Additional symbol visibility beyond file + imports (e.g., Go package scope) |
+| `extractTypeName(typeNode)` | Extract type name with language-specific unwrapping (e.g., Go pointers) |
+
+### Imports config
+
+```typescript
+imports: {
+  importNodeType: "import_statement",     // top-level import node type
+  extractImportEdges(node, absFile, relFile, srcId, resolveFile, moduleNodes, cwd, lang) {
+    // Parse the import AST node and return GraphEdge[]
+    // Use resolveFile() callback to resolve specifiers to file paths
+  },
+},
+```
+
+### Module resolution
+
+```typescript
+resolveModuleSpecifier(specifier, fromFile, rootDir): string | null
+```
+
+Return an absolute file path, or null for external/stdlib imports. The framework wraps this with file-set membership checking.
+
+### Metrics config
+
+```typescript
+metricsConfig: {
+  branchingTypes: new Set([...]),     // add to cyclomatic complexity
+  caseTypes: new Set([...]),          // switch/select cases
+  nestingTypes: new Set([...]),       // increase nesting depth
+  fnTypes: new Set([...]),            // function boundaries (stop recursion)
   commentType: "comment",
   logicalOperators: new Set(["&&", "||"]),
   binaryExpressionType: "binary_expression",
-};
+},
 ```
 
-## 9. Wire up and register
+## 4. Register
 
-In `plugin.ts`, create the `LanguagePlugin` object wiring all the pieces together.
-
-In `src/lang/index.ts`, import and register:
+In `src/lang/index.ts`:
 
 ```typescript
-import { myPlugin } from "./mylang/plugin.js";
-registerPlugin(myPlugin);
+import { myLangDef } from "./definitions/mylang.js";
+registerPlugin(makePluginFromDefinition(myLangDef));
 ```
 
-## 10. Test
+## 5. Test
 
-Create `test/fixtures/sample.<ext>` with representative code and a test file following `test/go-outline.test.ts` as a template. Verify:
+Create `test/fixtures/sample.<ext>` with representative code and a test file following `test/go-outline.test.ts` as a template:
 
 ```bash
-npm run build && npm test
-node dist/cli.js outline test/fixtures/sample.<ext>
-node dist/cli.js metrics test/fixtures/sample.<ext>
+npx vitest --run
+npx tsx src/cli.ts outline test/fixtures/sample.<ext> -t
+npx tsx src/cli.ts metrics test/fixtures/sample.<ext> -t
 ```

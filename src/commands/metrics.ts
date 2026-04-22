@@ -5,6 +5,7 @@ import { pluginForFile } from "../lang/index.js";
 import type { MetricsConfig } from "../lang/plugin.js";
 import type { SyntaxNode } from "../parse/parser.js";
 import { getParser } from "../parse/parser.js";
+import { queryCaptures } from "../parse/query.js";
 import type { SymbolMetrics } from "../types/schema.js";
 import { isDirectory, listFiles, relativePath } from "../util/fs.js";
 import { emit, type Format } from "../util/output.js";
@@ -48,14 +49,20 @@ export async function metrics(args: string[]): Promise<void> {
 			const symbols = plugin.extractSymbols(tree, source, rel);
 			const lines = source.split("\n");
 			const config = plugin.metricsConfig;
+			const lang = plugin.grammar;
+
+			// Pre-collect all comment nodes using a query
+			const commentQuery = `(${config.commentType}) @c`;
+			const allComments = lang ? queryCaptures(lang, commentQuery, tree.rootNode, "c") : [];
 
 			for (const sym of symbols) {
-				// Find the AST node for this symbol's range
 				const startLine = sym.range.start.line;
 				const endLine = sym.range.end.line;
 
 				// Count lines
-				const { sloc, blank, comment } = countLines(lines, startLine, endLine, tree.rootNode, config);
+				const { sloc, blank, comment } = lang
+					? countLinesQ(lines, startLine, endLine, allComments)
+					: countLines(lines, startLine, endLine, tree.rootNode, config);
 				const loc = endLine - startLine + 1;
 
 				// Get AST subtree for complexity analysis
@@ -86,7 +93,6 @@ export async function metrics(args: string[]): Promise<void> {
 		}
 	}
 
-	// Sort by cyclomatic complexity descending
 	results.sort((a, b) => b.cyclomatic - a.cyclomatic);
 	emit(results, format, formatMetricsText);
 }
@@ -100,6 +106,34 @@ function formatMetricsText(results: SymbolMetrics[]): string {
 	return lines.join("\n").trimEnd();
 }
 
+/** Count lines using pre-collected comment nodes (query-based) */
+function countLinesQ(
+	lines: string[],
+	startLine: number,
+	endLine: number,
+	allComments: SyntaxNode[],
+): { sloc: number; blank: number; comment: number } {
+	let blank = 0;
+	let comment = 0;
+	let sloc = 0;
+
+	const commentLines = new Set<number>();
+	for (const c of allComments) {
+		for (let line = c.startPosition.row; line <= c.endPosition.row; line++) {
+			if (line >= startLine && line <= endLine) commentLines.add(line);
+		}
+	}
+
+	for (let i = startLine; i <= endLine && i < lines.length; i++) {
+		if (lines[i].trim().length === 0) blank++;
+		else if (commentLines.has(i)) comment++;
+		else sloc++;
+	}
+
+	return { sloc, blank, comment };
+}
+
+/** Count lines using recursive AST walk (fallback) */
 function countLines(
 	lines: string[],
 	startLine: number,
@@ -111,19 +145,13 @@ function countLines(
 	let comment = 0;
 	let sloc = 0;
 
-	// Build a set of lines that are entirely within comment nodes
 	const commentLines = new Set<number>();
 	collectCommentLines(root, startLine, endLine, commentLines, config);
 
 	for (let i = startLine; i <= endLine && i < lines.length; i++) {
-		const line = lines[i];
-		if (line.trim().length === 0) {
-			blank++;
-		} else if (commentLines.has(i)) {
-			comment++;
-		} else {
-			sloc++;
-		}
+		if (lines[i].trim().length === 0) blank++;
+		else if (commentLines.has(i)) comment++;
+		else sloc++;
 	}
 
 	return { sloc, blank, comment };
@@ -138,9 +166,7 @@ function collectCommentLines(
 ): void {
 	if (node.type === config.commentType) {
 		for (let line = node.startPosition.row; line <= node.endPosition.row; line++) {
-			if (line >= startLine && line <= endLine) {
-				out.add(line);
-			}
+			if (line >= startLine && line <= endLine) out.add(line);
 		}
 		return;
 	}
@@ -152,27 +178,19 @@ function collectCommentLines(
 }
 
 function computeCyclomaticComplexity(node: SyntaxNode, config: MetricsConfig): number {
-	let complexity = 1; // Base complexity
+	let complexity = 1;
 
 	function walk(n: SyntaxNode): void {
-		if (config.branchingTypes.has(n.type)) {
-			complexity++;
-		}
+		if (config.branchingTypes.has(n.type)) complexity++;
 		if (config.caseTypes.has(n.type)) {
-			// Count non-default cases
 			const isDefault = n.namedChildren.length === 0 || n.text.trimStart().startsWith("default");
 			if (!isDefault) complexity++;
 		}
 		if (n.type === config.binaryExpressionType) {
 			const op = n.child(1)?.text;
-			if (op && config.logicalOperators.has(op)) {
-				complexity++;
-			}
+			if (op && config.logicalOperators.has(op)) complexity++;
 		}
-
-		// Don't recurse into nested functions — they get their own metrics
 		if (isNestedFunction(n, node, config)) return;
-
 		for (let i = 0; i < n.childCount; i++) {
 			walk(n.child(i)!);
 		}
@@ -189,10 +207,7 @@ function computeMaxNestingDepth(node: SyntaxNode, config: MetricsConfig): number
 		const isBlock = config.nestingTypes.has(n.type);
 		const newDepth = isBlock ? depth + 1 : depth;
 		if (newDepth > maxDepth) maxDepth = newDepth;
-
-		// Don't recurse into nested functions
 		if (isNestedFunction(n, node, config)) return;
-
 		for (let i = 0; i < n.childCount; i++) {
 			walk(n.child(i)!, newDepth);
 		}

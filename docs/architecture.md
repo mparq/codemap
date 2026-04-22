@@ -13,13 +13,16 @@ See [VISION.md](../VISION.md) for the full rationale.
   commands (outline, graph, neighbors, metrics, churn)
     │
     ▼
-  language plugins (typescript, tsx, go)
+  generic engines (outline, calls, imports)
     │
+    ▼
+  language definitions (typescript, tsx, go)
+    │  queries + hooks
     ▼
   tree-sitter grammars · git
 ```
 
-Commands are language-agnostic. Language plugins are self-contained. The boundary is the `LanguagePlugin` interface ([ADR-001](decisions/001-language-plugin-system.md)).
+Commands are language-agnostic. They dispatch through `pluginForFile()` to a `LanguagePlugin` interface ([ADR-001](decisions/001-language-plugin-system.md)). Each plugin is generated from a `LanguageDefinition` via `makePluginFromDefinition()`.
 
 ## Package Map
 
@@ -32,31 +35,24 @@ src/
     metrics.ts          per-symbol complexity metrics (language-agnostic engine)
     churn.ts            per-symbol git history
 
-  lang/                language plugin system
+  lang/                language system
+    engine/              generic engines consuming LanguageDefinition
+      types.ts             LanguageDefinition, OutlineConfig, CallsConfig, ImportsConfig
+      outline.ts           generic outline extraction (query-driven)
+      calls.ts             generic call-graph extraction
+      imports.ts           generic import extraction
+    definitions/         one file per language
+      typescript.ts        TS + TSX definition (queries, hooks, resolve, metrics)
+      go.ts                Go definition (queries, hooks, resolve, metrics)
     plugin.ts            LanguagePlugin interface, ImportMap, MetricsConfig types
+    plugin-from-def.ts   makePluginFromDefinition(def) → LanguagePlugin adapter
     registry.ts          registerPlugin(), pluginForFile(), supportedExtensions()
-    index.ts             static registration + re-exports
+    index.ts             registration via definitions + adapter
     outline-helpers.ts   shared outline utilities (pushSymbol, toRange, Parent)
-
-    typescript/          TypeScript + TSX plugin
-      plugin.ts            plugin glue (typescriptPlugin, tsxPlugin)
-      outline.ts           symbol extraction from TS AST
-      calls.ts             call graph — includes JSX component resolution
-      imports.ts           import edge extraction
-      resolve.ts           module specifier resolution (.ts, .tsx, index.ts)
-      metrics-config.ts    TS-specific AST node type sets
-
-    go/                  Go plugin
-      plugin.ts            plugin glue (goPlugin)
-      outline.ts           two-pass symbol extraction (decls, then receiver methods)
-      calls.ts             call graph — pkg.Func, obj.Method, chained selectors
-      imports.ts           import edge extraction (all imports are namespace-style)
-      resolve.ts           go.mod-aware module resolution
-      metrics-config.ts    Go-specific AST node type sets
-      ast.ts               shared Go AST helpers (extractTypeName)
 
   parse/
     parser.ts            tree-sitter parser cache (keyed by plugin.id)
+    query.ts             tree-sitter query helpers with compiled query cache
 
   types/
     schema.ts            TypeBox schemas for all CLI output types
@@ -105,30 +101,45 @@ codemap neighbors <symbol_id> --root=<dir> --kind=call --depth=N
   emit({ center, nodes, edges, depth })
 ```
 
-## Language Plugin Contract
+## Language Definition System
 
-Each plugin provides five things:
+Each language is a single `LanguageDefinition` config object (one file in `src/lang/definitions/`). Three generic engines in `src/lang/engine/` consume these definitions.
 
-| Method | Purpose |
-|---|---|
-| `extractSymbols` | Parse a file into outline symbols (functions, classes, methods, etc.) |
-| `extractImports` | Walk import statements, resolve specifiers, build the import map |
-| `extractCallEdges` | Walk function bodies, resolve call targets using the import map + type info |
-| `resolveModuleSpecifier` | Map a raw import string to an absolute file path |
-| `metricsConfig` | Declare which AST node types are branching, nesting, function-like, etc. |
+### What's declarative (just data)
 
-The framework handles file listing, parser caching, module node creation, and the `resolveFile` callback that wraps `resolveModuleSpecifier` with file-set membership.
+- Tree-sitter query strings for outline extraction, type-map building, container property extraction
+- Metrics config (branching types, nesting types, function types, etc.)
+- Member-access field names (`object`/`property` for TS, `operand`/`field` for Go)
+- Function-like node types, import node types
 
-### Go-specific patterns
+### What's hooks (small per-language functions)
 
-- **Package visibility**: Go files in the same directory share a namespace. The call resolver builds a `pkgByName` index across sibling files.
-- **Receiver methods**: Two-pass outline — first pass collects types, second pass parents `method_declaration` nodes to their receiver struct.
-- **Chained selectors**: `h.groups.ListGroups()` resolved via: receiver type → struct field types (from outline `signature` field) → method lookup.
-- **Import resolution**: All Go imports are namespace-style (`imported: "*"`). Resolution strips the `go.mod` module prefix to find the local directory, then picks a representative `.go` file.
+| Hook | Purpose | TS | Go |
+|---|---|---|---|
+| `isExported` | Is a symbol exported? | `export_statement` parent check | Uppercase first letter |
+| `isDirectChild` | Filter query matches to scope | Allows export wrapping | Allows type/const/var wrapping |
+| `docstring` | Extract doc comment | `/**` JSDoc | `//` comment |
+| `extractSignature` | Function params + return | `parameters` + `return_type` | `parameters` + `result` |
+| `resolveModuleSpecifier` | Import path → file | `.js→.ts`, index files | `go.mod` prefix stripping |
+| `extractImportEdges` | Parse import AST nodes | 3 forms (default/named/namespace) | Always namespace, nested spec lists |
 
-### TypeScript-specific patterns
+### Optional hooks
 
-- **Export detection**: Explicit `export_statement` wrapper in AST (vs Go's uppercase convention).
-- **JSX as calls**: `<Component />` treated as a call edge from the enclosing function to the component symbol.
-- **Type-based resolution**: Parameter type annotations and `new` expressions tracked to resolve `obj.method()` calls.
-- **`this` resolution**: `this.method()` resolved within the enclosing class via parent_id.
+| Hook | Purpose | Used by |
+|---|---|---|
+| `resolveParent` | Parent symbols via captures (method→receiver) | Go |
+| `refineKind` | Determine kind from captures (type_spec→struct/interface) | Go, TS (accessor/field) |
+| `matchEnclosingSymbol` | Override function-scope matching | TS (arrow fns, class fields) |
+| `resolveSelfReference` | Resolve `this`/receiver in calls | TS |
+| `extraCallResolvers` | Additional call-like patterns | TS (JSX components) |
+| `buildExtraScope` | Additional symbol visibility | Go (same-package) |
+| `extractTypeName` | Type node → name with unwrapping | Go (pointer/qualified) |
+
+### Adding a new language
+
+1. Install the tree-sitter grammar: `npm install tree-sitter-python`
+2. Create `src/lang/definitions/python.ts` with a `LanguageDefinition` export
+3. Use `scripts/ts-query.ts dump` to discover node types and field names
+4. Register in `src/lang/index.ts`: `registerPlugin(makePluginFromDefinition(pythonDef))`
+
+Dev workflow: `npx tsx scripts/ts-query.ts dump <file>` to see AST structure, `npx tsx scripts/ts-query.ts query <file> '<pattern>'` to test queries. See CLAUDE.md for common gotchas.

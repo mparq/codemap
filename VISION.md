@@ -183,7 +183,7 @@ This file is both the review's state and its output. It can be committed, piped 
 
 ### What's built
 
-All eight planned CLIs are implemented, including the full review pipeline. Two language plugins with a clean plugin architecture.
+All eight planned CLIs are implemented, including the full review pipeline. Two languages supported via data-driven definitions.
 
 **Commands:** `outline`, `graph` (call + import edges), `neighbors`, `churn`, `metrics`, `layout` (force-directed and layered), `diff`, `impact`, `verify` — all working, JSON output, tested against real monorepos.
 
@@ -191,20 +191,21 @@ All eight planned CLIs are implemented, including the full review pipeline. Two 
 
 **Output formats:** All commands support `--format=json|jsonl|text`. Text format (`--text`/`-t`) is compact symbolic output optimized for agent context windows. Git-style ref parsing throughout: `codemap diff`, `codemap diff HEAD~3`, `codemap diff HEAD~3..HEAD -- src/`.
 
-**Languages:** TypeScript (+ TSX) and Go, both with full outline extraction, call/import graph resolution, and metrics. Plugin system is documented and extensible (see `docs/adding-a-language.md`).
+**Languages:** TypeScript (+ TSX) and Go, both with full outline extraction, call/import graph resolution, and metrics. Each language is a single definition file with tree-sitter query strings + small hooks, consumed by generic engines. Adding a new language requires one file (see `docs/adding-a-language.md`).
 
-**Infrastructure:** Tree-sitter parser caching, stable symbol IDs via content hash, TypeBox schema validation on all output types, git-aware file listing, blame-based churn, reusable graph-builder for cross-command graph construction. 26 tests across both languages.
+**Infrastructure:** Tree-sitter query-based AST extraction with compiled query caching, tree-sitter parser caching, stable symbol IDs via content hash, TypeBox schema validation on all output types, git-aware file listing, blame-based churn, reusable graph-builder for cross-command graph construction. 26 tests across both languages.
 
 ### What's not built
 
-No UI layer in this repo yet (neovim plugin exists separately). No `.codemap/` state directory. No configurable project rules (`.codemap/verify.toml`).
+No UI layer in this repo yet (neovim plugin exists separately). No `.codemap/` state directory.
 
-The review pipeline is functional but not yet feature-complete. Missing from `verify`: export surface change summaries, configurable project rules. Missing from `diff`: cross-file move detection (same-file renames are detected). Missing from `impact`: transitive ripple analysis.
+The review pipeline is functional but not yet feature-complete. Missing from `verify`: export surface change summaries. Missing from `diff`: cross-file move detection (same-file renames are detected). Missing from `impact`: transitive ripple analysis.
 
 ### Resolved questions
 
 - **Language support strategy.** Tree-sitter-only works. TypeScript and Go are both fully functional without LSP. Cross-reference resolution via AST walking + import maps is sufficient for call graphs. Python is the obvious next language; Rust after that.
-- **Plugin architecture.** Settled: `LanguagePlugin` interface with static registration. Each plugin implements 5 methods + a `MetricsConfig` declaration. Language-agnostic metrics engine consumes the config. See ADR 001.
+- **Plugin architecture.** Settled: `LanguageDefinition` config object per language, consumed by generic engines for outline, calls, and imports. Each definition is one file with tree-sitter query strings + small hooks. The `LanguagePlugin` interface is preserved as the public API consumed by commands, generated via `makePluginFromDefinition()`. See ADR 001.
+- **Verify scope boundary.** `codemap verify` owns only cross-file, graph-aware, diff-aware checks (caller completeness, dead references, orphan additions, test coverage gaps). Per-file structural rules (docstring enforcement, import restrictions) are deferred to ast-grep / `sg scan`. No `.codemap/verify.toml` rule engine — the two tools compose at the CLI level.
 
 ## Two modes of review: verify and understand
 
@@ -221,7 +222,8 @@ What it checks — things that are deterministic and graph-structural:
 - **Test coverage gaps.** A public function's body changed and no test file touches it. (Heuristic, not proof — but useful as a prompt.)
 - **Export surface changes.** New public symbols, removed public symbols, signature changes to public symbols — a summary an agent can diff against its own intent.
 - **Orphan additions.** New symbols that nothing calls and no test exercises. Likely dead code the agent forgot to wire up.
-- **Configurable project rules.** A `.codemap/verify.toml` or similar where a project declares its own mechanical invariants: "every exported function in `src/api/` must have a JSDoc comment", "no file in `src/` may import from `test/`". These blur into linting, and that's fine — the difference is that codemap rules are *structural* (symbol-level, graph-aware) rather than *syntactic* (token-level, single-file). A linter checks "does this function have a docstring." codemap verify checks "does every *public caller-facing* function have a docstring" or "did this refactor update every transitive dependent."
+
+Per-file structural rules ("every exported function has a JSDoc comment", "no file in `src/` imports from `test/`") are deliberately out of scope. Tools like [ast-grep](https://ast-grep.github.io/) handle single-file structural linting well via tree-sitter pattern matching and YAML rule definitions. codemap verify focuses exclusively on what those tools cannot do: checks that require the cross-file call/import graph and diff-awareness. The two compose naturally — run `sg scan` for structural lint, run `codemap verify` for graph-aware checks.
 
 The output is JSON (for agent consumption) and optionally a human-readable summary. An agent workflow looks like:
 
@@ -271,6 +273,6 @@ The data pipeline is shared: both tracks consume `codemap diff | codemap impact`
 
 ## Closing
 
-All eight data-layer CLIs are built and functional. The review pipeline (`diff` → `impact` → `verify`) handles symbol-level diffing with rename detection, graph-aware impact scoring, and headless verification. `layout` provides force-directed and layered spatial positioning for any graph. The next critical path is: configurable project rules in `verify`, cross-file move detection in `diff`, transitive ripple analysis in `impact`, then the UI work — synthetic decomposition, ripple views, graph-navigated review — the pieces that help humans judge what machines can't check.
+All eight data-layer CLIs are built and functional. The review pipeline (`diff` → `impact` → `verify`) handles symbol-level diffing with rename detection, graph-aware impact scoring, and headless verification. `layout` provides force-directed and layered spatial positioning for any graph. The next critical path is: cross-file move detection in `diff`, transitive ripple analysis in `impact`, then the UI work — synthetic decomposition, ripple views, graph-navigated review — the pieces that help humans judge what machines can't check.
 
 Two tests of success. For verify: can an agent run `codemap verify` after completing a task and fix its own mechanical errors without human intervention? This is now possible for caller completeness, dead references, orphan additions, and test coverage gaps. For the UI: can a reviewer open a 500-line agent diff that already passes verify, and in under a minute understand *what decisions were made* and *whether they're right*? This remains the real goal and is not yet addressed.
