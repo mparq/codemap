@@ -35,9 +35,8 @@ export async function graph(args: string[]): Promise<void> {
 	}
 
 	const format = (values.format as Format) ?? "json";
-	const cwd = process.cwd();
 
-	const result = buildGraph({ root, cwd, kinds });
+	const result = buildGraph({ root, kinds });
 	emit(result, format, formatGraphText);
 }
 
@@ -49,8 +48,14 @@ function formatGraphText(g: Graph): string {
 		const src = g.nodes.find((n) => n.id === e.src_id);
 		const dst = g.nodes.find((n) => n.id === e.dst_id);
 		if (!src || !dst) continue;
-		const label = e.kind === "call" ? "->" : "=>";
-		lines.push(`${src.name} ${label} ${dst.name}  (${e.src_file})`);
+		if (e.kind === "call") {
+			lines.push(`${src.name} -> ${dst.name}  (${e.src_file})`);
+		} else {
+			const specs = (e as any).specifiers;
+			const names = Array.isArray(specs) ? specs.map((s: any) => s.imported).join(", ") : "";
+			const what = names ? ` { ${names} }` : "";
+			lines.push(`${src.name} => ${dst.name}${what}`);
+		}
 	}
 
 	return lines.join("\n").trimEnd();

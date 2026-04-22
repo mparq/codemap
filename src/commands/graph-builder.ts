@@ -9,12 +9,12 @@ import { symbolId } from "../util/hash.js";
 
 export interface BuildGraphOptions {
 	root: string;
-	cwd: string;
+	cwd?: string;
 	kinds: string[];
 }
 
 export function buildGraph(opts: BuildGraphOptions): Graph {
-	const { root, cwd, kinds } = opts;
+	const { root, cwd = root, kinds } = opts;
 	const files = listFiles(root);
 	const fileSet = new Set(files);
 

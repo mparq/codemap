@@ -17,6 +17,7 @@ export async function diff(args: string[]): Promise<void> {
 		args: mainArgs,
 		options: {
 			format: { type: "string", default: "json" },
+			root: { type: "string" },
 		},
 		allowPositionals: true,
 	});
@@ -26,9 +27,10 @@ export async function diff(args: string[]): Promise<void> {
 	const ref2 = parsed.ref2;
 	const pathArg = parsed.pathArg;
 	const scopePath = pathArg ? resolve(pathArg) : undefined;
+	const rootFlag = values.root ? resolve(values.root as string) : undefined;
 	const format = (values.format as Format) ?? "json";
 
-	const cwd = scopePath ? gitRoot(scopePath) : process.cwd();
+	const cwd = rootFlag ? gitRoot(rootFlag) : scopePath ? gitRoot(scopePath) : process.cwd();
 	const relScope = scopePath ? relative(cwd, scopePath) : undefined;
 
 	const changedFiles = gitDiffFiles(ref1, ref2, cwd, relScope);

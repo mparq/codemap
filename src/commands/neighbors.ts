@@ -13,13 +13,14 @@ export async function neighbors(args: string[]): Promise<void> {
 			root: { type: "string" },
 			graph: { type: "string" },
 			kind: { type: "string", default: "import" },
+			name: { type: "string" },
 		},
 		allowPositionals: true,
 	});
 
-	const symbolId = positionals[0];
-	if (!symbolId) {
-		throw new Error("Usage: codemap neighbors <symbol_id> --depth=N [--root=<dir>|--graph=<file>]");
+	const symbolIdOrName = positionals[0] ?? values.name;
+	if (!symbolIdOrName) {
+		throw new Error("Usage: codemap neighbors <symbol_id|name> --depth=N [--root=<dir>|--graph=<file>] [--name=<name>]");
 	}
 
 	const depth = parseInt(values.depth as string, 10);
@@ -48,6 +49,9 @@ export async function neighbors(args: string[]): Promise<void> {
 	} else {
 		throw new Error("Provide graph data via --graph=<file>, --root=<dir>, or stdin");
 	}
+
+	// Resolve name to ID if needed
+	const symbolId = resolveSymbolId(symbolIdOrName as string, graphData, values.name !== undefined);
 
 	// Build adjacency lists (bidirectional)
 	const outgoing = new Map<string, Set<string>>();
@@ -103,6 +107,42 @@ export async function neighbors(args: string[]): Promise<void> {
 	};
 
 	emit(result, format, formatNeighborsText);
+}
+
+function resolveSymbolId(input: string, graph: Graph, isNameFlag: boolean): string {
+	// If it looks like a hex hash ID and matches a node, use it directly
+	if (!isNameFlag && /^[0-9a-f]+$/.test(input)) {
+		const exact = graph.nodes.find((n) => n.id === input);
+		if (exact) return input;
+	}
+
+	// Search by name (case-insensitive substring match)
+	const lower = input.toLowerCase();
+	const matches = graph.nodes.filter(
+		(n) => n.kind !== "module" && n.name.toLowerCase() === lower,
+	);
+
+	if (matches.length === 1) return matches[0].id;
+
+	if (matches.length === 0) {
+		// Try substring match
+		const fuzzy = graph.nodes.filter(
+			(n) => n.kind !== "module" && n.name.toLowerCase().includes(lower),
+		);
+		if (fuzzy.length === 1) return fuzzy[0].id;
+		if (fuzzy.length > 1) {
+			const names = fuzzy.slice(0, 10).map((n) => `  ${n.name}  ${n.file}`);
+			throw new Error(`Multiple symbols match '${input}':\n${names.join("\n")}`);
+		}
+		throw new Error(`No symbol found matching '${input}'`);
+	}
+
+	if (matches.length > 1) {
+		const names = matches.slice(0, 10).map((n) => `  ${n.name}  ${n.file}`);
+		throw new Error(`Multiple symbols named '${input}':\n${names.join("\n")}`);
+	}
+
+	return input;
 }
 
 function formatNeighborsText(n: Neighborhood): string {

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { statSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface BlameLine {
@@ -52,8 +53,9 @@ function parseBlamePorcelain(raw: string): BlameLine[] {
 }
 
 export function gitRoot(path: string): string {
+	const isDir = statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 	return execFileSync("git", ["rev-parse", "--show-toplevel"], {
-		cwd: dirname(path),
+		cwd: isDir ? path : dirname(path),
 		encoding: "utf-8",
 	}).trim();
 }

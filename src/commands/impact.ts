@@ -30,7 +30,7 @@ export async function impact(args: string[]): Promise<void> {
 
 	// Build graph of current state
 	const root = values.root ? resolve(values.root as string) : process.cwd();
-	const graph = buildGraph({ root, cwd: process.cwd(), kinds: ["call", "import"] });
+	const graph = buildGraph({ root, kinds: ["call", "import"] });
 
 	const impacts = analyzeImpact(diffResult, graph);
 	const result: ImpactResult = {

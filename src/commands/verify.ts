@@ -25,11 +25,11 @@ export async function verify(args: string[]): Promise<void> {
 	const diffArgs: string[] = ref2 ? [ref1, ref2] : [ref1 + "..HEAD"];
 	if (pathArg) diffArgs.push(pathArg);
 	else diffArgs.push(root);
-	diffArgs.push("--format=json");
+	diffArgs.push("--format=json", `--root=${root}`);
 
 	// Capture diff output by intercepting stdout
 	const diffResult = await captureDiff(diffArgs);
-	const graph = buildGraph({ root, cwd: process.cwd(), kinds: ["call", "import"] });
+	const graph = buildGraph({ root, kinds: ["call", "import"] });
 
 	// Build indexes
 	const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
