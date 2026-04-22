@@ -76,6 +76,16 @@ export interface LanguagePlugin {
 		lang?: unknown,
 	): GraphEdge[];
 
+	/** Extract reference edges (non-call identifier references to known symbols) */
+	extractReferenceEdges(
+		rootNode: Parser.SyntaxNode,
+		fileSymbols: OutlineSymbol[],
+		filePath: string,
+		importMap: ImportMap,
+		allSymbolsByFile: Map<string, OutlineSymbol[]>,
+		callEdges: GraphEdge[],
+	): GraphEdge[];
+
 	/** Resolve a module specifier to an absolute file path */
 	resolveModuleSpecifier(specifier: string, fromFile: string, rootDir: string): string | null;
 

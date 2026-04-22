@@ -90,16 +90,6 @@ function extractSignature(node: SyntaxNode): string | null {
 	return null;
 }
 
-/**
- * Extract the name from a dot_index_expression like M.open
- * Returns just "open" (the method name).
- */
-function dotName(node: SyntaxNode): string {
-	// dot_index_expression has two children: table and field
-	const field = node.namedChild(node.namedChildCount - 1);
-	return field?.text ?? node.text;
-}
-
 // ── Import helpers ─────────────────────────────────────────────────
 
 /**

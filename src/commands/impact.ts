@@ -30,7 +30,7 @@ export async function impact(args: string[]): Promise<void> {
 
 	// Build graph of current state
 	const root = values.root ? resolve(values.root as string) : process.cwd();
-	const graph = buildGraph({ root, kinds: ["call", "import"] });
+	const graph = buildGraph({ root, kinds: ["call", "import", "reference"] });
 
 	const impacts = analyzeImpact(diffResult, graph);
 	const result: ImpactResult = {
@@ -106,6 +106,14 @@ function analyzeImpact(diff: SymbolDiff, graph: Graph): SymbolImpact[] {
 		}
 	}
 
+	// Build set of symbols that have incoming reference edges
+	const hasReferences = new Set<string>();
+	for (const edge of graph.edges) {
+		if (edge.kind === "reference") {
+			hasReferences.add(edge.dst_id);
+		}
+	}
+
 	const changedIds = new Set(diff.changes.map((c) => c.id));
 
 	// Filter out child symbols (properties/members) — they roll up into their parent
@@ -125,7 +133,7 @@ function analyzeImpact(diff: SymbolDiff, graph: Graph): SymbolImpact[] {
 			updated: changedIds.has(c.id),
 		}));
 
-		const flags = computeFlags(change, callers, callees, graph, changedIds);
+		const flags = computeFlags(change, callers, callees, graph, changedIds, hasReferences);
 		const significance = computeSignificance(change, callers, flags);
 
 		// Carry forward the range from the "after" symbol (or "before" for deletions)
@@ -152,6 +160,7 @@ function computeFlags(
 	callees: { id: string; updated: boolean }[],
 	graph: Graph,
 	changedIds: Set<string>,
+	hasReferences: Set<string>,
 ): string[] {
 	const flags: string[] = [];
 
@@ -171,11 +180,14 @@ function computeFlags(
 		}
 	}
 
-	// Added symbol with no callers and no test references — orphan
+	// Added symbol with no callers, no references, not exported, and not in a test — orphan
 	if (change.change === "added") {
+		const sym = change.after;
 		const hasCallers = callers.length > 0;
+		const hasRefs = hasReferences.has(change.id);
 		const isTest = change.file.includes("test") || change.file.includes("spec");
-		if (!hasCallers && !isTest) {
+		const isExported = sym?.exported ?? false;
+		if (!hasCallers && !hasRefs && !isTest && !isExported) {
 			flags.push("orphan_addition");
 		}
 	}

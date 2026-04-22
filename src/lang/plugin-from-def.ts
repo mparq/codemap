@@ -4,6 +4,7 @@ import type { GraphEdge } from "../types/schema.js";
 import type { LanguageDefinition } from "./engine/types.js";
 import { extractSymbols } from "./engine/outline.js";
 import { extractCallEdges } from "./engine/calls.js";
+import { extractReferenceEdges } from "./engine/references.js";
 import { extractImports } from "./engine/imports.js";
 
 export function makePluginFromDefinition(def: LanguageDefinition): LanguagePlugin {
@@ -25,6 +26,17 @@ export function makePluginFromDefinition(def: LanguageDefinition): LanguagePlugi
 			allSymbolsByFile,
 		) {
 			return extractCallEdges(rootNode, fileSymbols, filePath, importMap, allSymbolsByFile, def);
+		},
+
+		extractReferenceEdges(
+			rootNode: Parser.SyntaxNode,
+			fileSymbols,
+			filePath: string,
+			importMap: ImportMap,
+			allSymbolsByFile,
+			callEdges: GraphEdge[],
+		) {
+			return extractReferenceEdges(rootNode, fileSymbols, filePath, importMap, allSymbolsByFile, callEdges, def);
 		},
 
 		extractImports(

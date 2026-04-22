@@ -5,7 +5,7 @@ import { isDirectory } from "../util/fs.js";
 import { emit, type Format } from "../util/output.js";
 import { buildGraph } from "./graph-builder.js";
 
-const SUPPORTED_KINDS = new Set(["import", "call"]);
+const SUPPORTED_KINDS = new Set(["import", "call", "reference"]);
 
 export async function graph(args: string[]): Promise<void> {
 	const { values, positionals } = parseArgs({
@@ -50,6 +50,8 @@ function formatGraphText(g: Graph): string {
 		if (!src || !dst) continue;
 		if (e.kind === "call") {
 			lines.push(`${src.name} -> ${dst.name}  (${e.src_file})`);
+		} else if (e.kind === "reference") {
+			lines.push(`${src.name} ~> ${dst.name}  (${e.src_file})`);
 		} else {
 			const specs = (e as any).specifiers;
 			const names = Array.isArray(specs) ? specs.map((s: any) => s.imported).join(", ") : "";

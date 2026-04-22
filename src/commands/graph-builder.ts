@@ -101,7 +101,9 @@ export function buildGraph(opts: BuildGraphOptions): Graph {
 		edges.push(...importEdges);
 	}
 
-	if (kinds.includes("call")) {
+	const callEdgesByFile = new Map<string, GraphEdge[]>();
+
+	if (kinds.includes("call") || kinds.includes("reference")) {
 		for (const file of files) {
 			const plugin = pluginsByFile.get(file);
 			if (!plugin) continue;
@@ -112,8 +114,29 @@ export function buildGraph(opts: BuildGraphOptions): Graph {
 			if (!rootNode || !fileSyms) continue;
 
 			const fileImportMap = importMaps.get(rel) ?? new Map();
-			const callEdges = plugin.extractCallEdges(rootNode, fileSyms, rel, fileImportMap, symbolsByFile);
-			edges.push(...callEdges);
+			const fileCallEdges = plugin.extractCallEdges(rootNode, fileSyms, rel, fileImportMap, symbolsByFile);
+			callEdgesByFile.set(rel, fileCallEdges);
+
+			if (kinds.includes("call")) {
+				edges.push(...fileCallEdges);
+			}
+		}
+	}
+
+	if (kinds.includes("reference")) {
+		for (const file of files) {
+			const plugin = pluginsByFile.get(file);
+			if (!plugin) continue;
+
+			const rel = relativePath(cwd, file);
+			const rootNode = parsedTrees.get(file);
+			const fileSyms = symbolsByFile.get(rel);
+			if (!rootNode || !fileSyms) continue;
+
+			const fileImportMap = importMaps.get(rel) ?? new Map();
+			const fileCallEdges = callEdgesByFile.get(rel) ?? [];
+			const refEdges = plugin.extractReferenceEdges(rootNode, fileSyms, rel, fileImportMap, symbolsByFile, fileCallEdges);
+			edges.push(...refEdges);
 		}
 	}
 

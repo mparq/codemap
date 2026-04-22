@@ -29,7 +29,7 @@ export async function verify(args: string[]): Promise<void> {
 
 	// Capture diff output by intercepting stdout
 	const diffResult = await captureDiff(diffArgs);
-	const graph = buildGraph({ root, kinds: ["call", "import"] });
+	const graph = buildGraph({ root, kinds: ["call", "import", "reference"] });
 
 	// Build indexes
 	const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -41,6 +41,12 @@ export async function verify(args: string[]): Promise<void> {
 		if (!src) continue;
 		if (!callerIndex.has(edge.dst_id)) callerIndex.set(edge.dst_id, []);
 		callerIndex.get(edge.dst_id)!.push({ id: src.id, name: src.name, file: src.file });
+	}
+
+	// Build set of symbols with incoming reference edges
+	const hasReferences = new Set<string>();
+	for (const edge of graph.edges) {
+		if (edge.kind === "reference") hasReferences.add(edge.dst_id);
 	}
 
 	const changedIds = new Set(diffResult.changes.map((c) => c.id));
@@ -89,21 +95,20 @@ export async function verify(args: string[]): Promise<void> {
 			}
 		}
 
-		// Check: orphan addition (new symbol, nothing calls it, not a test)
+		// Check: orphan addition (new symbol, nothing calls or references it, not exported, not a test)
 		if (change.change === "added") {
+			const sym = change.after;
 			const isTest = change.file.includes("test") || change.file.includes("spec");
-			if (!isTest && callers.length === 0) {
-				const sym = change.after;
-				if (sym?.exported) {
-					issues.push({
-						kind: "orphan_addition",
-						symbol_id: change.id,
-						symbol_name: change.name,
-						file: change.file,
-						message: `'${change.name}' was added but nothing calls it`,
-						locations: [],
-					});
-				}
+			const isExported = sym?.exported ?? false;
+			if (!isTest && !isExported && callers.length === 0 && !hasReferences.has(change.id)) {
+				issues.push({
+					kind: "orphan_addition",
+					symbol_id: change.id,
+					symbol_name: change.name,
+					file: change.file,
+					message: `'${change.name}' was added but nothing calls or references it`,
+					locations: [],
+				});
 			}
 		}
 
