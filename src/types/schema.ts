@@ -160,6 +160,7 @@ export const SymbolImpact = Type.Object({
 	flags: Type.Array(Type.String()),
 	callers: Type.Array(CallerStatus),
 	callees: Type.Array(CallerStatus),
+	range: Type.Optional(Range),
 });
 export type SymbolImpact = Static<typeof SymbolImpact>;
 

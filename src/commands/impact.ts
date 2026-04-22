@@ -128,6 +128,10 @@ function analyzeImpact(diff: SymbolDiff, graph: Graph): SymbolImpact[] {
 		const flags = computeFlags(change, callers, callees, graph, changedIds);
 		const significance = computeSignificance(change, callers, flags);
 
+		// Carry forward the range from the "after" symbol (or "before" for deletions)
+		const sym = change.after ?? change.before;
+		const range = sym?.range;
+
 		return {
 			id: change.id,
 			name: change.name,
@@ -137,6 +141,7 @@ function analyzeImpact(diff: SymbolDiff, graph: Graph): SymbolImpact[] {
 			flags,
 			callers,
 			callees,
+			...(range ? { range } : {}),
 		};
 	});
 }

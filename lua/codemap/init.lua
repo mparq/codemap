@@ -32,6 +32,15 @@ function M.setup(opts)
 		require("codemap.graph").close()
 	end, { desc = "Close codemap graph" })
 
+	-- Review commands
+	vim.api.nvim_create_user_command("CodemapReview", function(cmd)
+		require("codemap.review").toggle(cmd.args ~= "" and cmd.args or nil)
+	end, { nargs = "*", desc = "Toggle codemap review for a ref range" })
+
+	vim.api.nvim_create_user_command("CodemapReviewClose", function()
+		require("codemap.review").close()
+	end, { desc = "Close codemap review" })
+
 	-- Compass commands
 	vim.api.nvim_create_user_command("CodemapCompass", function()
 		require("codemap.compass").toggle()
@@ -53,6 +62,14 @@ function M.setup(opts)
 	vim.keymap.set("n", "<leader>c", function()
 		require("codemap.compass").toggle()
 	end, { desc = "Toggle codemap compass" })
+
+	vim.keymap.set("n", "<leader>r", function()
+		vim.ui.input({ prompt = "review refs: ", default = "HEAD~5..HEAD" }, function(input)
+			if input and input ~= "" then
+				require("codemap.review").open(input)
+			end
+		end)
+	end, { desc = "Open codemap review" })
 
 	-- Pre-warm the call graph in the background so compass opens instantly
 	vim.defer_fn(function()
