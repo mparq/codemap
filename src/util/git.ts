@@ -15,6 +15,7 @@ export function blame(filePath: string): BlameLine[] {
 		cwd,
 		encoding: "utf-8",
 		maxBuffer: 50 * 1024 * 1024,
+		stdio: ["pipe", "pipe", "pipe"],
 	});
 	return parseBlamePorcelain(raw);
 }
@@ -60,6 +61,21 @@ export function gitRoot(path: string): string {
 	}).trim();
 }
 
+/** Returns git root or null if not in a git repo. */
+export function tryGitRoot(path: string): string | null {
+	try {
+		return gitRoot(path);
+	} catch {
+		return null;
+	}
+}
+
+/** Resolve the base directory for relative paths: git root if available, otherwise the target directory. */
+export function resolveCwd(path: string): string {
+	const isDir = statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+	return tryGitRoot(path) ?? (isDir ? path : dirname(path));
+}
+
 export function gitShow(ref: string, filePath: string, cwd: string): string | null {
 	try {
 		return execFileSync("git", ["show", `${ref}:${filePath}`], {
@@ -78,7 +94,19 @@ export function gitDiffFiles(ref1: string, ref2: string | null, cwd: string, pat
 	if (ref2) args.push(ref2);
 	if (path) args.push("--", path);
 	const out = execFileSync("git", args, { cwd, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024 });
-	return out.split("\n").filter((l) => l.length > 0);
+	const files = out.split("\n").filter((l) => l.length > 0);
+
+	// When comparing against working tree, also include untracked files
+	if (ref2 === null) {
+		const untrackedArgs = ["ls-files", "--others", "--exclude-standard"];
+		if (path) untrackedArgs.push("--", path);
+		const untracked = execFileSync("git", untrackedArgs, { cwd, encoding: "utf-8", maxBuffer: 10 * 1024 * 1024 });
+		for (const f of untracked.split("\n").filter((l) => l.length > 0)) {
+			if (!files.includes(f)) files.push(f);
+		}
+	}
+
+	return files;
 }
 
 export interface DiffHunk {

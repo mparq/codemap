@@ -7,6 +7,7 @@ import { layout } from "./commands/layout.js";
 import { metrics } from "./commands/metrics.js";
 import { neighbors } from "./commands/neighbors.js";
 import { outline } from "./commands/outline.js";
+import { overview } from "./commands/overview.js";
 import { verify } from "./commands/verify.js";
 import { emitError } from "./util/output.js";
 
@@ -17,6 +18,25 @@ interface CommandDef {
 }
 
 const COMMANDS: Record<string, CommandDef> = {
+	overview: {
+		handler: overview,
+		usage: "codemap overview <path>",
+		help: `Orientation summary: modules, exports, hotspots, churn, connections.
+
+Usage: codemap overview <path> [options]
+
+Arguments:
+  <path>                      Directory to analyze
+
+Options:
+  --limit=N                   Max entries per section (default: 10)
+  --format=json|jsonl|text    Output format (default: json)
+  -t, --text                  Shorthand for --format=text
+
+Examples:
+  codemap overview src/ -t
+  codemap overview packages/agent/ -t --limit=5`,
+	},
 	outline: {
 		handler: outline,
 		usage: "codemap outline <path>",

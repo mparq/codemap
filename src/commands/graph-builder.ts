@@ -5,6 +5,7 @@ import type { SyntaxNode } from "../parse/parser.js";
 import { getParser } from "../parse/parser.js";
 import type { Graph, GraphEdge, OutlineSymbol } from "../types/schema.js";
 import { listFiles, relativePath } from "../util/fs.js";
+import { tryGitRoot } from "../util/git.js";
 import { symbolId } from "../util/hash.js";
 
 export interface BuildGraphOptions {
@@ -14,7 +15,7 @@ export interface BuildGraphOptions {
 }
 
 export function buildGraph(opts: BuildGraphOptions): Graph {
-	const { root, cwd = root, kinds } = opts;
+	const { root, cwd = tryGitRoot(root) ?? root, kinds } = opts;
 	const files = listFiles(root);
 	const fileSet = new Set(files);
 

@@ -14,6 +14,7 @@ export async function neighbors(args: string[]): Promise<void> {
 			graph: { type: "string" },
 			kind: { type: "string", default: "import" },
 			name: { type: "string" },
+			file: { type: "string" },
 		},
 		allowPositionals: true,
 	});
@@ -51,7 +52,7 @@ export async function neighbors(args: string[]): Promise<void> {
 	}
 
 	// Resolve name to ID if needed
-	const symbolId = resolveSymbolId(symbolIdOrName as string, graphData, values.name !== undefined);
+	const symbolId = resolveSymbolId(symbolIdOrName as string, graphData, values.name !== undefined, values.file as string | undefined);
 
 	// Build adjacency lists (bidirectional)
 	const outgoing = new Map<string, Set<string>>();
@@ -109,17 +110,19 @@ export async function neighbors(args: string[]): Promise<void> {
 	emit(result, format, formatNeighborsText);
 }
 
-function resolveSymbolId(input: string, graph: Graph, isNameFlag: boolean): string {
+function resolveSymbolId(input: string, graph: Graph, isNameFlag: boolean, fileFilter?: string): string {
+	const matchesFile = (n: OutlineSymbol) => !fileFilter || n.file.includes(fileFilter);
+
 	// If it looks like a hex hash ID and matches a node, use it directly
 	if (!isNameFlag && /^[0-9a-f]+$/.test(input)) {
 		const exact = graph.nodes.find((n) => n.id === input);
 		if (exact) return input;
 	}
 
-	// Search by name (case-insensitive substring match)
+	// Search by name (case-insensitive exact match)
 	const lower = input.toLowerCase();
 	const matches = graph.nodes.filter(
-		(n) => n.kind !== "module" && n.name.toLowerCase() === lower,
+		(n) => n.kind !== "module" && n.name.toLowerCase() === lower && matchesFile(n),
 	);
 
 	if (matches.length === 1) return matches[0].id;
@@ -127,7 +130,7 @@ function resolveSymbolId(input: string, graph: Graph, isNameFlag: boolean): stri
 	if (matches.length === 0) {
 		// Try substring match
 		const fuzzy = graph.nodes.filter(
-			(n) => n.kind !== "module" && n.name.toLowerCase().includes(lower),
+			(n) => n.kind !== "module" && n.name.toLowerCase().includes(lower) && matchesFile(n),
 		);
 		if (fuzzy.length === 1) return fuzzy[0].id;
 		if (fuzzy.length > 1) {
@@ -139,7 +142,7 @@ function resolveSymbolId(input: string, graph: Graph, isNameFlag: boolean): stri
 
 	if (matches.length > 1) {
 		const names = matches.slice(0, 10).map((n) => `  ${n.name}  ${n.file}`);
-		throw new Error(`Multiple symbols named '${input}':\n${names.join("\n")}`);
+		throw new Error(`Multiple symbols named '${input}':\n${names.join("\n")}\nUse --file=<path> to disambiguate`);
 	}
 
 	return input;

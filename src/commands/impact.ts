@@ -52,10 +52,21 @@ function formatImpactText(result: ImpactResult): string {
 		const flags = imp.flags.length > 0 ? `  [${imp.flags.join(", ")}]` : "";
 		lines.push(`${score}  ${imp.change.padEnd(18)} ${imp.name}  ${imp.file}${flags}`);
 
-		// Only show callers that are notable (not updated when they should be)
-		const staleCalls = imp.callers.filter((c) => !c.updated);
-		if (staleCalls.length > 0) {
-			lines.push(`       ${staleCalls.length} stale caller(s): ${staleCalls.map((c) => `${c.name} (${c.file})`).join(", ")}`);
+		// Show caller status for changes where callers matter
+		if (imp.change === "signature_changed" || imp.change === "renamed" || imp.change === "removed") {
+			const staleCalls = imp.callers.filter((c) => !c.updated);
+			if (staleCalls.length > 0) {
+				lines.push(`       ${staleCalls.length}/${imp.callers.length} caller(s) not updated: ${staleCalls.map((c) => `${c.name} (${c.file})`).join(", ")}`);
+			} else if (imp.callers.length > 0) {
+				lines.push(`       ${imp.callers.length} caller(s) — all updated`);
+			} else {
+				lines.push(`       no callers found`);
+			}
+		} else if (imp.change === "body_changed") {
+			const staleCalls = imp.callers.filter((c) => !c.updated);
+			if (staleCalls.length > 0) {
+				lines.push(`       ${staleCalls.length} stale caller(s): ${staleCalls.map((c) => `${c.name} (${c.file})`).join(", ")}`);
+			}
 		}
 	}
 
@@ -69,6 +80,10 @@ function analyzeImpact(diff: SymbolDiff, graph: Graph): SymbolImpact[] {
 
 	const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
 
+	// Deduplicate: multiple call sites from the same caller count as one relationship
+	const callerSeen = new Set<string>();
+	const calleeSeen = new Set<string>();
+
 	for (const edge of graph.edges) {
 		if (edge.kind !== "call") continue;
 
@@ -76,11 +91,19 @@ function analyzeImpact(diff: SymbolDiff, graph: Graph): SymbolImpact[] {
 		const dst = nodeMap.get(edge.dst_id);
 		if (!src || !dst) continue;
 
-		if (!callerIndex.has(edge.dst_id)) callerIndex.set(edge.dst_id, []);
-		callerIndex.get(edge.dst_id)!.push({ id: src.id, name: src.name, file: src.file });
+		const callerKey = `${edge.dst_id}:${edge.src_id}`;
+		if (!callerSeen.has(callerKey)) {
+			callerSeen.add(callerKey);
+			if (!callerIndex.has(edge.dst_id)) callerIndex.set(edge.dst_id, []);
+			callerIndex.get(edge.dst_id)!.push({ id: src.id, name: src.name, file: src.file });
+		}
 
-		if (!calleeIndex.has(edge.src_id)) calleeIndex.set(edge.src_id, []);
-		calleeIndex.get(edge.src_id)!.push({ id: dst.id, name: dst.name, file: dst.file });
+		const calleeKey = `${edge.src_id}:${edge.dst_id}`;
+		if (!calleeSeen.has(calleeKey)) {
+			calleeSeen.add(calleeKey);
+			if (!calleeIndex.has(edge.src_id)) calleeIndex.set(edge.src_id, []);
+			calleeIndex.get(edge.src_id)!.push({ id: dst.id, name: dst.name, file: dst.file });
+		}
 	}
 
 	const changedIds = new Set(diff.changes.map((c) => c.id));

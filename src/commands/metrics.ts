@@ -8,6 +8,7 @@ import { getParser } from "../parse/parser.js";
 import { queryCaptures } from "../parse/query.js";
 import type { SymbolMetrics } from "../types/schema.js";
 import { isDirectory, listFiles, relativePath } from "../util/fs.js";
+import { resolveCwd } from "../util/git.js";
 import { emit, type Format } from "../util/output.js";
 
 export async function metrics(args: string[]): Promise<void> {
@@ -26,7 +27,7 @@ export async function metrics(args: string[]): Promise<void> {
 
 	const path = resolve(target);
 	const format = (values.format as Format) ?? "json";
-	const cwd = process.cwd();
+	const cwd = resolveCwd(path);
 
 	let files: string[];
 	if (isDirectory(path)) {
@@ -107,7 +108,7 @@ function formatMetricsText(results: SymbolMetrics[]): string {
 }
 
 /** Count lines using pre-collected comment nodes (query-based) */
-function countLinesQ(
+export function countLinesQ(
 	lines: string[],
 	startLine: number,
 	endLine: number,
@@ -177,7 +178,7 @@ function collectCommentLines(
 	}
 }
 
-function computeCyclomaticComplexity(node: SyntaxNode, config: MetricsConfig): number {
+export function computeCyclomaticComplexity(node: SyntaxNode, config: MetricsConfig): number {
 	let complexity = 1;
 
 	function walk(n: SyntaxNode): void {
@@ -200,7 +201,7 @@ function computeCyclomaticComplexity(node: SyntaxNode, config: MetricsConfig): n
 	return complexity;
 }
 
-function computeMaxNestingDepth(node: SyntaxNode, config: MetricsConfig): number {
+export function computeMaxNestingDepth(node: SyntaxNode, config: MetricsConfig): number {
 	let maxDepth = 0;
 
 	function walk(n: SyntaxNode, depth: number): void {

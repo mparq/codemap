@@ -5,7 +5,7 @@ import { pluginForFile } from "../lang/index.js";
 import { getParser } from "../parse/parser.js";
 import type { SymbolChurn } from "../types/schema.js";
 import { isDirectory, listFiles, relativePath } from "../util/fs.js";
-import { blame } from "../util/git.js";
+import { blame, resolveCwd } from "../util/git.js";
 import { emit, type Format } from "../util/output.js";
 
 export async function churn(args: string[]): Promise<void> {
@@ -24,7 +24,7 @@ export async function churn(args: string[]): Promise<void> {
 
 	const path = resolve(target);
 	const format = (values.format as Format) ?? "json";
-	const cwd = process.cwd();
+	const cwd = resolveCwd(path);
 
 	let files: string[];
 	if (isDirectory(path)) {
