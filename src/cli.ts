@@ -3,6 +3,7 @@ import { churn } from "./commands/churn.js";
 import { diff } from "./commands/diff.js";
 import { graph } from "./commands/graph.js";
 import { impact } from "./commands/impact.js";
+import { layout } from "./commands/layout.js";
 import { metrics } from "./commands/metrics.js";
 import { neighbors } from "./commands/neighbors.js";
 import { outline } from "./commands/outline.js";
@@ -15,6 +16,7 @@ const COMMANDS: Record<string, (args: string[]) => Promise<void>> = {
 	neighbors,
 	churn,
 	metrics,
+	layout,
 	diff,
 	impact,
 	verify,
@@ -63,6 +65,7 @@ Commands:
   neighbors <id> --depth=N    Local subgraph around a symbol
   churn <path>                Per-symbol git history
   metrics <path>              Per-symbol static metrics
+  layout [graph.json]         2D positions from graph (stdin or file)
   diff <ref1> <ref2> [path]   Symbol-level diff between refs
   impact [diff.json]          Score changes from diff (stdin or file)
   verify <ref1>..<ref2>       Headless pass/fail review checker

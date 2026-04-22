@@ -1,13 +1,9 @@
-import type { OutlineSymbol, Range, SymbolKind } from "../../types/schema.js";
+import type { OutlineSymbol, SymbolKind } from "../../types/schema.js";
 import { symbolId } from "../../util/hash.js";
 import type Parser from "tree-sitter";
+import { pushSymbol, type Parent } from "../outline-helpers.js";
 
 type SyntaxNode = Parser.SyntaxNode;
-
-interface Parent {
-	fqn: string;
-	id: string;
-}
 
 export function extractSymbols(tree: Parser.Tree, _source: string, filePath: string): OutlineSymbol[] {
 	const symbols: OutlineSymbol[] = [];
@@ -67,7 +63,7 @@ function handleDecl(
 		case "class_declaration":
 		case "abstract_class_declaration": {
 			const name = node.childForFieldName("name")?.text ?? "anonymous";
-			const fqn = fqnJoin(parent, name);
+			const fqn = parent ? `${parent.fqn}.${name}` : name;
 			const id = symbolId(file, fqn, "class");
 			pushSymbol(
 				out,
@@ -88,7 +84,7 @@ function handleDecl(
 
 		case "interface_declaration": {
 			const name = node.childForFieldName("name")?.text ?? "anonymous";
-			const fqn = fqnJoin(parent, name);
+			const fqn = parent ? `${parent.fqn}.${name}` : name;
 			const id = symbolId(file, fqn, "interface");
 			pushSymbol(
 				out,
@@ -126,7 +122,7 @@ function handleDecl(
 
 		case "enum_declaration": {
 			const name = node.childForFieldName("name")?.text ?? "anonymous";
-			const fqn = fqnJoin(parent, name);
+			const fqn = parent ? `${parent.fqn}.${name}` : name;
 			const id = symbolId(file, fqn, "enum");
 			pushSymbol(
 				out,
@@ -158,7 +154,7 @@ function handleDecl(
 		case "module":
 		case "internal_module": {
 			const name = node.childForFieldName("name")?.text ?? "anonymous";
-			const fqn = fqnJoin(parent, name);
+			const fqn = parent ? `${parent.fqn}.${name}` : name;
 			const id = symbolId(file, fqn, "namespace");
 			pushSymbol(
 				out,
@@ -287,33 +283,6 @@ function walkEnumBody(body: SyntaxNode, file: string, parent: Parent, out: Outli
 
 // -- helpers --
 
-function pushSymbol(
-	out: OutlineSymbol[],
-	file: string,
-	name: string,
-	kind: SymbolKind,
-	parent: Parent | null,
-	rangeNode: SyntaxNode,
-	nameNode: SyntaxNode | null | undefined,
-	signature: string | null,
-	doc: string | null,
-	exported: boolean,
-): void {
-	const fqn = fqnJoin(parent, name);
-	out.push({
-		id: symbolId(file, fqn, kind),
-		name,
-		kind,
-		file,
-		range: toRange(rangeNode),
-		name_range: nameNode ? toRange(nameNode) : toRange(rangeNode),
-		parent_id: parent?.id,
-		signature: signature ?? undefined,
-		docstring: doc ?? undefined,
-		exported,
-	});
-}
-
 function isFnNode(node: SyntaxNode): boolean {
 	return node.type === "arrow_function" || node.type === "function_expression" || node.type === "generator_function";
 }
@@ -350,13 +319,3 @@ function docstring(node: SyntaxNode): string | null {
 	return null;
 }
 
-function toRange(node: SyntaxNode): Range {
-	return {
-		start: { line: node.startPosition.row, column: node.startPosition.column },
-		end: { line: node.endPosition.row, column: node.endPosition.column },
-	};
-}
-
-function fqnJoin(parent: Parent | null, name: string): string {
-	return parent ? `${parent.fqn}.${name}` : name;
-}

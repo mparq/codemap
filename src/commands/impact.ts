@@ -121,8 +121,8 @@ function computeFlags(
 ): string[] {
 	const flags: string[] = [];
 
-	// Signature changed but some callers weren't updated
-	if (change.change === "signature_changed") {
+	// Signature changed or renamed but some callers weren't updated
+	if (change.change === "signature_changed" || change.change === "renamed") {
 		const staleCallers = callers.filter((c) => !c.updated);
 		if (staleCallers.length > 0) {
 			flags.push("unchanged_caller_of_changed_signature");
@@ -169,6 +169,7 @@ function computeSignificance(
 ): number {
 	const BASE: Record<string, number> = {
 		signature_changed: 1.0,
+		renamed: 0.9,
 		added: 0.7,
 		removed: 0.8,
 		body_changed: 0.4,

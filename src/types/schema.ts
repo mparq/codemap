@@ -108,6 +108,7 @@ export type SymbolMetrics = Static<typeof SymbolMetrics>;
 export const ChangeKind = Type.Union([
 	Type.Literal("added"),
 	Type.Literal("removed"),
+	Type.Literal("renamed"),
 	Type.Literal("signature_changed"),
 	Type.Literal("body_changed"),
 ]);
@@ -194,3 +195,18 @@ export const VerifyResult = Type.Object({
 	passed: Type.Boolean(),
 });
 export type VerifyResult = Static<typeof VerifyResult>;
+
+// -- layout --
+
+export const NodePosition = Type.Object({
+	id: Type.String(),
+	x: Type.Number(),
+	y: Type.Number(),
+});
+export type NodePosition = Static<typeof NodePosition>;
+
+export const LayoutResult = Type.Object({
+	algo: Type.String(),
+	positions: Type.Array(NodePosition),
+});
+export type LayoutResult = Static<typeof LayoutResult>;

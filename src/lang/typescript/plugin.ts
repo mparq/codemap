@@ -29,9 +29,7 @@ function makePlugin(id: string, extensions: string[], grammar: unknown): Languag
 			const edges: GraphEdge[] = [];
 			const importMap: ImportMap = new Map();
 
-			// We need cwd for relativePath in import edge construction.
-			// Derive it from relFile and absFile.
-			const cwd = absFile.slice(0, absFile.length - relFile.length) || process.cwd();
+			const cwd = process.cwd();
 
 			for (let i = 0; i < rootNode.childCount; i++) {
 				const child = rootNode.child(i)!;

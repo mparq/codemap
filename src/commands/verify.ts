@@ -49,16 +49,17 @@ export async function verify(args: string[]): Promise<void> {
 	for (const change of diffResult.changes) {
 		const callers = callerIndex.get(change.id) ?? [];
 
-		// Check: signature changed but callers not updated
-		if (change.change === "signature_changed") {
+		// Check: signature changed or renamed but callers not updated
+		if (change.change === "signature_changed" || change.change === "renamed") {
 			const staleCallers = callers.filter((c) => !changedIds.has(c.id));
 			if (staleCallers.length > 0) {
+				const verb = change.change === "renamed" ? "renamed" : "signature changed";
 				issues.push({
 					kind: "unchanged_caller",
 					symbol_id: change.id,
 					symbol_name: change.name,
 					file: change.file,
-					message: `Signature of '${change.name}' changed but ${staleCallers.length} caller(s) were not updated`,
+					message: `'${change.name}' was ${verb} but ${staleCallers.length} caller(s) were not updated`,
 					locations: staleCallers.map((c) => {
 						const node = nodeMap.get(c.id);
 						return { file: c.file, line: node?.range.start.line ?? 0 };

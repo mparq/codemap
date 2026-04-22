@@ -183,9 +183,9 @@ This file is both the review's state and its output. It can be committed, piped 
 
 ### What's built
 
-Seven of eight planned CLIs are implemented, including the full review pipeline. Two language plugins with a clean plugin architecture.
+All eight planned CLIs are implemented, including the full review pipeline. Two language plugins with a clean plugin architecture.
 
-**Commands:** `outline`, `graph` (call + import edges), `neighbors`, `churn`, `metrics`, `diff`, `impact`, `verify` — all working, JSON output, tested against real monorepos.
+**Commands:** `outline`, `graph` (call + import edges), `neighbors`, `churn`, `metrics`, `layout` (force-directed and layered), `diff`, `impact`, `verify` — all working, JSON output, tested against real monorepos.
 
 **Review pipeline:** `diff` produces symbol-level changes between git refs (including uncommitted vs HEAD). `impact` scores changes by significance and flags issues (stale callers, missing tests, orphan additions, dead references). `verify` runs headless pass/fail checks — the "lint for agents" workflow described below.
 
@@ -197,9 +197,9 @@ Seven of eight planned CLIs are implemented, including the full review pipeline.
 
 ### What's not built
 
-One command remains: `layout` (spatial positioning for constellation views). No UI layer in this repo yet (neovim plugin exists separately). No `.codemap/` state directory. No configurable project rules (`.codemap/verify.toml`).
+No UI layer in this repo yet (neovim plugin exists separately). No `.codemap/` state directory. No configurable project rules (`.codemap/verify.toml`).
 
-The review pipeline is functional but not yet feature-complete. Missing from `verify`: export surface change summaries, configurable project rules. Missing from `diff`: rename/move detection (currently shows as remove + add). Missing from `impact`: transitive ripple analysis.
+The review pipeline is functional but not yet feature-complete. Missing from `verify`: export surface change summaries, configurable project rules. Missing from `diff`: cross-file move detection (same-file renames are detected). Missing from `impact`: transitive ripple analysis.
 
 ### Resolved questions
 
@@ -271,6 +271,6 @@ The data pipeline is shared: both tracks consume `codemap diff | codemap impact`
 
 ## Closing
 
-The review pipeline (`diff` → `impact` → `verify`) is built and functional. An agent can run `codemap verify HEAD~1..HEAD` after completing work and fix its own mechanical errors. The next critical path is: rename detection in `diff`, configurable project rules in `verify`, `layout` for spatial views, then the UI work — synthetic decomposition, ripple views, graph-navigated review — the pieces that help humans judge what machines can't check.
+All eight data-layer CLIs are built and functional. The review pipeline (`diff` → `impact` → `verify`) handles symbol-level diffing with rename detection, graph-aware impact scoring, and headless verification. `layout` provides force-directed and layered spatial positioning for any graph. The next critical path is: configurable project rules in `verify`, cross-file move detection in `diff`, transitive ripple analysis in `impact`, then the UI work — synthetic decomposition, ripple views, graph-navigated review — the pieces that help humans judge what machines can't check.
 
 Two tests of success. For verify: can an agent run `codemap verify` after completing a task and fix its own mechanical errors without human intervention? This is now possible for caller completeness, dead references, orphan additions, and test coverage gaps. For the UI: can a reviewer open a 500-line agent diff that already passes verify, and in under a minute understand *what decisions were made* and *whether they're right*? This remains the real goal and is not yet addressed.

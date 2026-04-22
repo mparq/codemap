@@ -135,13 +135,83 @@ export async function diff(args: string[]): Promise<void> {
 		}
 	}
 
+	// Rename detection: match removed+added pairs in the same file by kind + body similarity
+	detectRenames(changes);
+
 	const result: SymbolDiff = { ref1, ref2, changes };
 	emit(result, format, formatDiffText);
+}
+
+function detectRenames(changes: SymbolChange[]): void {
+	const removed = changes.filter((c) => c.change === "removed");
+	const added = changes.filter((c) => c.change === "added");
+
+	const matchedRemoved = new Set<number>();
+	const matchedAdded = new Set<number>();
+
+	for (let ri = 0; ri < removed.length; ri++) {
+		const rem = removed[ri];
+		let bestIdx = -1;
+		let bestScore = 0;
+
+		for (let ai = 0; ai < added.length; ai++) {
+			if (matchedAdded.has(ai)) continue;
+			const add = added[ai];
+
+			// Must be same file and same kind
+			if (rem.file !== add.file) continue;
+			const remKind = rem.before?.kind;
+			const addKind = add.after?.kind;
+			if (remKind !== addKind) continue;
+
+			// Compare signatures (stripped of name) and body similarity
+			const remSig = rem.before?.signature?.replace(rem.name, "") ?? "";
+			const addSig = add.after?.signature?.replace(add.name, "") ?? "";
+			const sigMatch = remSig === addSig && remSig.length > 0 ? 0.5 : 0;
+
+			// Body line count similarity
+			const remLines = (rem.before?.range.end.line ?? 0) - (rem.before?.range.start.line ?? 0);
+			const addLines = (add.after?.range.end.line ?? 0) - (add.after?.range.start.line ?? 0);
+			const maxLines = Math.max(remLines, addLines, 1);
+			const lineSim = 1 - Math.abs(remLines - addLines) / maxLines;
+			const bodyScore = lineSim * 0.5;
+
+			const score = sigMatch + bodyScore;
+			if (score > bestScore) {
+				bestScore = score;
+				bestIdx = ai;
+			}
+		}
+
+		// Threshold: need at least some similarity
+		if (bestIdx >= 0 && bestScore >= 0.5) {
+			matchedRemoved.add(ri);
+			matchedAdded.add(bestIdx);
+
+			const add = added[bestIdx];
+			// Mutate both entries: convert removed→renamed, remove the added entry
+			const idx = changes.indexOf(rem);
+			changes[idx] = {
+				id: add.id,
+				name: add.name,
+				file: rem.file,
+				change: "renamed",
+				before: rem.before,
+				after: add.after,
+				hunks: [...(rem.hunks ?? []), ...(add.hunks ?? [])],
+			};
+
+			// Remove the added entry
+			const addIdx = changes.indexOf(add);
+			changes.splice(addIdx, 1);
+		}
+	}
 }
 
 const CHANGE_SIGIL: Record<string, string> = {
 	added: "+",
 	removed: "-",
+	renamed: "→",
 	signature_changed: "~",
 	body_changed: "Δ",
 };
@@ -164,7 +234,8 @@ function formatDiffText(result: SymbolDiff): string {
 			const kind = (c.after ?? c.before)?.kind ?? "";
 			const sig = c.after?.signature ?? c.before?.signature;
 			const sigStr = sig ? `  ${sig}` : "";
-			lines.push(`  ${sigil} ${c.name} (${kind})${sigStr}`);
+			const nameStr = c.change === "renamed" && c.before ? `${c.before.name} → ${c.name}` : c.name;
+			lines.push(`  ${sigil} ${nameStr} (${kind})${sigStr}`);
 		}
 		lines.push("");
 	}
