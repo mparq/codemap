@@ -19,7 +19,7 @@ const Q_FN = "(function_declaration name: (identifier) @name) @decl";
 // `function M.foo()` (module method)
 const Q_DOT_FN = "(function_declaration name: (dot_index_expression) @name) @decl";
 // `local x = ...` (non-function)
-const Q_LOCAL_VAR = "(variable_declaration (assignment_statement (variable_list (identifier) @name) (expression_list (_) @val))) @outer";
+const Q_LOCAL_VAR = "(variable_declaration (assignment_statement (variable_list (identifier) @name) (expression_list (_) @val)) @decl) @outer";
 
 // ── Metrics config ─────────────────────────────────────────────────
 
@@ -241,7 +241,7 @@ export const luaDef: LanguageDefinition = {
 		isDirectChild,
 		docstring,
 		extractSignature,
-		postProcess(symbols: OutlineSymbol[]) {
+		postProcess(symbols: OutlineSymbol[], _filePath, _rootNode) {
 			// Clean up dot_index_expression names: "M.open" → "open"
 			for (const sym of symbols) {
 				if (sym.name.includes(".")) {

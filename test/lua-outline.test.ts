@@ -50,6 +50,13 @@ describe("Lua outline extraction", () => {
 		expect(s!.exported).toBe(true);
 	});
 
+	it("extracts local variable", () => {
+		const s = byName(symbols, "STATE");
+		expect(s).toBeDefined();
+		expect(s!.kind).toBe("variable");
+		expect(s!.exported).toBe(false);
+	});
+
 	it("extracts function signature", () => {
 		const s = byName(symbols, "helper");
 		expect(s).toBeDefined();

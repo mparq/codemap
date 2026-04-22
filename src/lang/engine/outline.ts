@@ -16,7 +16,7 @@ export function extractSymbols(
 	const symbols: OutlineSymbol[] = [];
 	walkScope(tree.rootNode, def, filePath, null, symbols);
 	if (def.outline.postProcess) {
-		def.outline.postProcess(symbols, filePath);
+		def.outline.postProcess(symbols, filePath, tree.rootNode);
 	}
 	return symbols;
 }

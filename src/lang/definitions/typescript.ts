@@ -301,6 +301,32 @@ const tsDefinition: LanguageDefinition = {
 	resolveModuleSpecifier,
 
 	outline: {
+		postProcess(symbols, _filePath, rootNode) {
+			// Mark symbols that appear in `export { ... }` re-export statements.
+			// isExported only checks if the declaration itself is inside export_statement,
+			// but `export { foo, bar }` is a separate statement referencing local declarations.
+			const reExportNames = new Set<string>();
+			for (let i = 0; i < rootNode.namedChildCount; i++) {
+				const child = rootNode.namedChild(i)!;
+				if (child.type !== "export_statement") continue;
+				// Skip `export { ... } from "..."` — those re-export from another module
+				if (child.namedChildren.some((c) => c.type === "string" || c.type === "string_fragment")) continue;
+				const clause = child.namedChildren.find((c) => c.type === "export_clause");
+				if (!clause) continue;
+				for (let j = 0; j < clause.namedChildCount; j++) {
+					const spec = clause.namedChild(j)!;
+					if (spec.type === "export_specifier") {
+						const name = spec.childForFieldName("name");
+						if (name) reExportNames.add(name.text);
+					}
+				}
+			}
+			for (const sym of symbols) {
+				if (!sym.exported && reExportNames.has(sym.name)) {
+					sym.exported = true;
+				}
+			}
+		},
 		declarations: [
 			{ query: Q_FN, kind: "function" },
 			{ query: Q_GEN_FN, kind: "function" },

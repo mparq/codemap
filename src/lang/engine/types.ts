@@ -26,7 +26,7 @@ export interface OutlineConfig {
 	isDirectChild(scope: SyntaxNode, decl: SyntaxNode): boolean;
 	docstring(node: SyntaxNode): string | null;
 	extractSignature(node: SyntaxNode): string | null;
-	postProcess?(symbols: OutlineSymbol[], filePath: string): void;
+	postProcess?(symbols: OutlineSymbol[], filePath: string, rootNode: SyntaxNode): void;
 }
 
 export interface DeclRule {

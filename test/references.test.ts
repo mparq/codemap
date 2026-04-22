@@ -85,6 +85,22 @@ describe("reference edge extraction", () => {
 	});
 });
 
+describe("export { ... } re-export detection", () => {
+	const { symbols } = parseFixture();
+
+	it("marks re-exported symbols as exported", () => {
+		const config = symbols.find((s) => s.name === "config");
+		expect(config).toBeDefined();
+		expect(config!.exported).toBe(true);
+	});
+
+	it("does not mark non-re-exported symbols as exported", () => {
+		const isExp = symbols.find((s) => s.name === "isExported");
+		expect(isExp).toBeDefined();
+		expect(isExp!.exported).toBe(false);
+	});
+});
+
 describe("impact orphan suppression", () => {
 	it("does not flag referenced symbols as orphans", () => {
 		// Q_FUNC is referenced by queries.func — it should not be flagged as orphan
