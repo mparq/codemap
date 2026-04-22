@@ -96,7 +96,7 @@ export interface ExtraCallResolver {
 // ── Imports Config ─────────────────────────────────────────────────
 
 export interface ImportsConfig {
-	importNodeType: string;
+	importNodeType: string | string[];
 	extractImportEdges(
 		node: SyntaxNode,
 		absFile: string,

@@ -18,9 +18,13 @@ export function extractImports(
 	const importMap: ImportMap = new Map();
 	const cwd = process.cwd();
 
+	const nodeTypes = Array.isArray(def.imports.importNodeType)
+		? new Set(def.imports.importNodeType)
+		: new Set([def.imports.importNodeType]);
+
 	for (let i = 0; i < rootNode.childCount; i++) {
 		const child = rootNode.child(i)!;
-		if (child.type !== def.imports.importNodeType) continue;
+		if (!nodeTypes.has(child.type)) continue;
 
 		const newEdges = def.imports.extractImportEdges(
 			child, absFile, relFile, srcModuleId, resolveFile, moduleNodes, cwd, def.grammar,
