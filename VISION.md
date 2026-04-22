@@ -179,19 +179,98 @@ This file is both the review's state and its output. It can be committed, piped 
 - **Not a git UI.** We read git history. We don't manage branches, commits, or merges.
 - **Not a replacement for grep.** ripgrep exists and is excellent. codemap complements it with structural queries; it does not compete on text search.
 
+## Current state (April 2025)
+
+### What's built
+
+Seven of eight planned CLIs are implemented, including the full review pipeline. Two language plugins with a clean plugin architecture.
+
+**Commands:** `outline`, `graph` (call + import edges), `neighbors`, `churn`, `metrics`, `diff`, `impact`, `verify` — all working, JSON output, tested against real monorepos.
+
+**Review pipeline:** `diff` produces symbol-level changes between git refs (including uncommitted vs HEAD). `impact` scores changes by significance and flags issues (stale callers, missing tests, orphan additions, dead references). `verify` runs headless pass/fail checks — the "lint for agents" workflow described below.
+
+**Output formats:** All commands support `--format=json|jsonl|text`. Text format (`--text`/`-t`) is compact symbolic output optimized for agent context windows. Git-style ref parsing throughout: `codemap diff`, `codemap diff HEAD~3`, `codemap diff HEAD~3..HEAD -- src/`.
+
+**Languages:** TypeScript (+ TSX) and Go, both with full outline extraction, call/import graph resolution, and metrics. Plugin system is documented and extensible (see `docs/adding-a-language.md`).
+
+**Infrastructure:** Tree-sitter parser caching, stable symbol IDs via content hash, TypeBox schema validation on all output types, git-aware file listing, blame-based churn, reusable graph-builder for cross-command graph construction. 26 tests across both languages.
+
+### What's not built
+
+One command remains: `layout` (spatial positioning for constellation views). No UI layer in this repo yet (neovim plugin exists separately). No `.codemap/` state directory. No configurable project rules (`.codemap/verify.toml`).
+
+The review pipeline is functional but not yet feature-complete. Missing from `verify`: export surface change summaries, configurable project rules. Missing from `diff`: rename/move detection (currently shows as remove + add). Missing from `impact`: transitive ripple analysis.
+
+### Resolved questions
+
+- **Language support strategy.** Tree-sitter-only works. TypeScript and Go are both fully functional without LSP. Cross-reference resolution via AST walking + import maps is sufficient for call graphs. Python is the obvious next language; Rust after that.
+- **Plugin architecture.** Settled: `LanguagePlugin` interface with static registration. Each plugin implements 5 methods + a `MetricsConfig` declaration. Language-agnostic metrics engine consumes the config. See ADR 001.
+
+## Two modes of review: verify and understand
+
+The review problem splits cleanly into two tracks with different consumers, different design constraints, and different success criteria. Conflating them is the main risk to getting either right.
+
+### Track 1: `codemap verify` — mechanical checking for agents
+
+A headless CLI that an agent runs after completing work, like a linter. Returns structured pass/fail results. Zero UI. The consumer is the agent itself (or a CI pipeline), not a human.
+
+What it checks — things that are deterministic and graph-structural:
+
+- **Caller completeness.** A function signature changed — did every call site update? This is the `unchanged_caller_of_renamed_fn` flag from `codemap impact`, but surfaced as a concrete error with file:line locations.
+- **Dead references.** A symbol was deleted but references remain. File:line list of each dangling reference.
+- **Test coverage gaps.** A public function's body changed and no test file touches it. (Heuristic, not proof — but useful as a prompt.)
+- **Export surface changes.** New public symbols, removed public symbols, signature changes to public symbols — a summary an agent can diff against its own intent.
+- **Orphan additions.** New symbols that nothing calls and no test exercises. Likely dead code the agent forgot to wire up.
+- **Configurable project rules.** A `.codemap/verify.toml` or similar where a project declares its own mechanical invariants: "every exported function in `src/api/` must have a JSDoc comment", "no file in `src/` may import from `test/`". These blur into linting, and that's fine — the difference is that codemap rules are *structural* (symbol-level, graph-aware) rather than *syntactic* (token-level, single-file). A linter checks "does this function have a docstring." codemap verify checks "does every *public caller-facing* function have a docstring" or "did this refactor update every transitive dependent."
+
+The output is JSON (for agent consumption) and optionally a human-readable summary. An agent workflow looks like:
+
+```
+agent completes task
+→ agent runs `codemap verify HEAD~1..HEAD`
+→ codemap returns 3 issues
+→ agent fixes them
+→ agent runs `codemap verify` again
+→ 0 issues, done
+```
+
+This is the lint-shaped use of the review pipeline. It's valuable and should be built first because it's the simplest consumer of `diff` + `impact` — no UI, no state management, no human workflow questions. It also directly reduces the burden on human review by eliminating the mechanical errors before a human ever looks at the diff.
+
+### Track 2: UI for human review — what machines can't check
+
+Once `codemap verify` exists and agents run it, the mechanical issues are gone before a human sees the diff. This changes what the UI needs to optimize for. The UI is *not* a visual wrapper around verify results — that's already handled. The UI exists to help humans evaluate the things that are structurally invisible:
+
+1. **"Does this do what I asked?"** The agent produced working, internally consistent code. But does it implement the right thing? This requires the reviewer to *understand* the change, not just scan for red flags. The UI's job is to make understanding fast.
+
+2. **"What decisions did the agent make?"** Every implementation embeds choices: which pattern to use, where to put the boundary, what to name things, how to handle edge cases. These choices are invisible in a line diff. They become visible when you can see the change in the context of the call graph, the module structure, the type relationships.
+
+3. **"What *didn't* change that should have?"** Mechanical omissions (missed callers) are caught by verify. Semantic omissions — the agent didn't update the error handling strategy, didn't consider the race condition, didn't notice the existing pattern it should have followed — require a human who understands the codebase.
+
+What this means for UI design:
+
+- **The symbol-change list is still the spine**, but its value shifts from "checklist of things to verify" (verify handles that) to "table of contents for understanding." Sort by logical grouping, not mechanical significance.
+- **Synthetic decomposition becomes critical.** A flat diff of 47 changed symbols is unusable for understanding. Grouping them into 4-5 logical units ("new auth middleware", "endpoint wiring", "test updates", "config") gives the reviewer a narrative. This is the feature that most directly compensates for the missing commit history in agent diffs.
+- **The ripple view is the killer feature for semantic review.** Not "did the caller update?" (verify answers that) but "does the caller *make sense* given the new signature?" Split pane: definition on the left, every usage site on the right, in context. This is where a human catches the semantic bugs.
+- **Graph navigation replaces scrolling.** In a 500-line agent diff, the reviewer's real question is "what does this connect to?" not "what's on the next line?" The compass and constellation views, fed diff-filtered data, let you navigate by *relationship* rather than by file position.
+- **The review state file matters more for human review.** Marks, notes, questions — these are the human's working memory externalized. The file format needs to support iterative review across agent revisions (carrying forward prior notes), and it needs to be structured enough that a follow-up agent can consume flagged items as a task list.
+
+### The relationship between the two tracks
+
+Verify runs first, catches mechanical issues, agent fixes them. Then the human reviews what's left — the semantic, intentional, architectural questions. The UI never shows verify-class issues because they're already resolved. This keeps the human focused on judgment, not bookkeeping.
+
+The data pipeline is shared: both tracks consume `codemap diff | codemap impact`. Verify reads the flags and caller-completeness data. The UI reads the same data but presents it for understanding rather than pass/fail checking. The investment in `diff` + `impact` pays off twice.
+
 ## Open questions
 
-These are design tensions the implementer should resolve with judgment rather than prescription.
-
 - **Symbol identity across renames and moves.** Content-hash IDs are stable across trivial changes but break on rename. LSP rename tracking helps but isn't always available. Fallback is probably AST-similarity + call-graph signature, but the exact heuristic is open.
-- **Language support strategy.** Python and TypeScript via tree-sitter cover most real use cases. Rust and Go are next. LSP bridging for cross-reference data is ideal but complicates deployment. Tree-sitter-only is a defensible starting point.
 - **Performance targets.** Fisheye needs to re-render in <50ms on a 100kLOC repo to feel right. Constellation can be slower (multi-second layout on startup is fine; interactive pan/zoom must be fast). These imply caching choices we haven't made — probably a persistent index under `.codemap/cache/` with incremental updates on file change.
 - **The `.codemap/` directory.** Committed or gitignored? Tour files and review outputs are shareable; reading sessions and caches are personal. Likely needs splitting into `.codemap/shared/` (committed) and `.codemap/local/` (ignored).
 - **Significance scoring.** The default weighting (signature change > new public > body change > private churn) is a first pass. Needs tuning against real review sessions and should probably be overridable via config.
 - **Test linkage.** Linking tests to the code they test is valuable (for the sibling-view in the read pane, for the `body_changed_no_tests` flag) but painful. Naming conventions work for some codebases, coverage data works when present, explicit annotations are the most reliable and the least likely to be written.
+- **Synthetic decomposition algorithm.** Grouping flat diff symbols into logical units requires heuristics: strongly-connected subgraphs in the call/import graph, file proximity, naming patterns. The right algorithm is unclear and probably needs iteration against real agent diffs.
 
 ## Closing
 
-Build the data layer first and completely. Views can iterate; CLI contracts should be stable before any UI is written against them. If the data layer is right, most views fall out in a few days of UI work each — and the interesting ones are variations on two primitives (sorted list, spatial layout) fed different data.
+The review pipeline (`diff` → `impact` → `verify`) is built and functional. An agent can run `codemap verify HEAD~1..HEAD` after completing work and fix its own mechanical errors. The next critical path is: rename detection in `diff`, configurable project rules in `verify`, `layout` for spatial views, then the UI work — synthetic decomposition, ripple views, graph-navigated review — the pieces that help humans judge what machines can't check.
 
-The test of whether this works is simple: can a reviewer open a 500-line agent diff and, in under a minute, know what changed, whether the change is complete, and where to drill in? If yes, codemap is doing its job.
+Two tests of success. For verify: can an agent run `codemap verify` after completing a task and fix its own mechanical errors without human intervention? This is now possible for caller completeness, dead references, orphan additions, and test coverage gaps. For the UI: can a reviewer open a 500-line agent diff that already passes verify, and in under a minute understand *what decisions were made* and *whether they're right*? This remains the real goal and is not yet addressed.
